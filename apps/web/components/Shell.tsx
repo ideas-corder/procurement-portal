@@ -4,6 +4,7 @@ import { ReactNode, useEffect, useState } from 'react';
 import { useSession } from '../lib/session';
 import CardCollapse from './CardCollapse';
 import NotificationBell from './NotificationBell';
+import AssistantWidget from './AssistantWidget';
 import {
   ROLE_LABELS,
   navFor,
@@ -255,6 +256,8 @@ export default function Shell({ children, title, subtitle, screenId, preTitle, a
           </div>
         </header>
 
+        {/* The tender assistant, for the roles that manage tenders. */}
+        {['procurement', 'cs', 'admin'].includes(role) && <AssistantWidget />}
         <div className="content">
           {!walkthroughHidden && router.pathname === '/dashboard' && (
             <div className="walkthrough" role="status">

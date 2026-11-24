@@ -15,5 +15,6 @@ import { TendersService } from './tenders.service';
   imports: [AuthModule, AttachmentsModule, SupplierModule],
   controllers: [TendersController, PublicTendersController, SupplierTendersController],
   providers: [TendersService],
+  exports: [TendersService],
 })
 export class TendersModule {}
