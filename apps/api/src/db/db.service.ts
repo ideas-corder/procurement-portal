@@ -237,14 +237,17 @@ function parsePsqlOutput<T = any>(stdout: string): { rows: T[]; rowCount: number
   // comma-separated; embedded commas/quotes are RFC-4180 escaped (dquote).
   // psql emits boolean values as the literal strings "t" / "f" — we coerce
   // them to JS booleans so callers don't have to remember to compare strings.
-  let text = stdout.replace(/\r\n/g, '\n').replace(/\n+$/, '');
-  if (!text) return { rows: [], rowCount: 0 };
-  const lines = text.split('\n').filter(l => l.length > 0);
-  if (lines.length === 0) return { rows: [], rowCount: 0 };
-  const header = parseCsvLine(lines[0]);
-  const dataLines = lines.slice(1);
-  const rows: T[] = dataLines.map(line => {
-    const cells = parseCsvLine(line);
+  //
+  // A quoted cell may contain line breaks (a multi-line note, a description
+  // pasted from a document), so records are split by the CSV parser, never
+  // by newline: splitting on '\n' first cut such a row in two and shifted
+  // every later column into the wrong field.
+  const text = stdout.replace(/\r\n/g, '\n');
+  const records = parseCsv(text).filter(r => !(r.length === 1 && r[0] === ''));
+  if (records.length === 0) return { rows: [], rowCount: 0 };
+  const header = records[0];
+  const dataLines = records.slice(1);
+  const rows: T[] = dataLines.map(cells => {
     const row: Record<string, any> = {};
     for (let i = 0; i < header.length; i++) {
       const v = cells[i];
@@ -263,27 +266,33 @@ function parsePsqlOutput<T = any>(stdout: string): { rows: T[]; rowCount: number
   return { rows, rowCount: rows.length };
 }
 
-/** Minimal RFC-4180 CSV line parser (single-line input). Supports quoted
- *  fields with embedded commas and doubled-quote escapes. */
-function parseCsvLine(line: string): string[] {
-  const out: string[] = [];
+/** RFC-4180 CSV parser for a whole psql --csv output: quoted fields may hold
+ *  commas, doubled quotes and line breaks. Returns one array per record. */
+export function parseCsv(text: string): string[][] {
+  const records: string[][] = [];
+  let row: string[] = [];
   let cur = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
     if (inQuotes) {
       if (ch === '"') {
-        if (line[i + 1] === '"') { cur += '"'; i++; }
+        if (text[i + 1] === '"') { cur += '"'; i++; }
         else inQuotes = false;
       } else {
         cur += ch;
       }
+    } else if (ch === ',') {
+      row.push(cur); cur = '';
+    } else if (ch === '\n') {
+      row.push(cur); records.push(row); row = []; cur = '';
+    } else if (ch === '"' && cur.length === 0) {
+      inQuotes = true;
     } else {
-      if (ch === ',') { out.push(cur); cur = ''; }
-      else if (ch === '"' && cur.length === 0) inQuotes = true;
-      else cur += ch;
+      cur += ch;
     }
   }
-  out.push(cur);
-  return out;
+  if (cur.length > 0 || row.length > 0) { row.push(cur); records.push(row); }
+  return records;
 }
+
