@@ -12,7 +12,7 @@ import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import {
   type Tender, TenderCard, StatTile, EmptyState, FilterBar, EMPTY_FILTER, applyFilter, categoriesOf,
-  StatusBadge, money, Icon,
+  StatusBadge, money, Icon, statusOf, fmtDate, timeLeft,
 } from '../../components/tenders/kit';
 
 type ManagedTender = Tender & {
@@ -29,7 +29,9 @@ export default function Tenders() {
   const [f, setF] = useState(EMPTY_FILTER);
   const q = String(router.query.view ?? '');
   const view: View = (['open', 'closed', 'approved', 'all'] as View[]).includes(q as View) ? q as View : 'open';
-  const setView = (v: View) => router.replace({ pathname: router.pathname, query: { view: v } }, undefined, { shallow: true });
+  const layout: 'cards' | 'table' = router.query.layout === 'table' ? 'table' : 'cards';
+  const setView = (v: View) => router.replace({ pathname: router.pathname, query: { ...router.query, view: v } }, undefined, { shallow: true });
+  const setLayout = (l: 'cards' | 'table') => router.replace({ pathname: router.pathname, query: { ...router.query, layout: l } }, undefined, { shallow: true });
 
   useEffect(() => {
     if (!ready) return;
@@ -62,7 +64,16 @@ export default function Tenders() {
         <>
           {err && <div className="alert danger">{err}</div>}
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+            {/* Cards or table; the choice is kept in the URL. */}
+            <div role="group" aria-label="Layout" style={{ display: 'inline-flex', border: '1px solid var(--line, #E2E8F0)', borderRadius: 8, overflow: 'hidden' }}>
+              {(['cards', 'table'] as const).map(l => (
+                <button key={l} type="button" onClick={() => setLayout(l)} aria-pressed={layout === l} data-layout={l}
+                        className={`btn sm${layout === l ? ' primary' : ' ghost'}`} style={{ borderRadius: 0, border: 0 }}>
+                  {l === 'cards' ? 'Cards' : 'Table'}
+                </button>
+              ))}
+            </div>
             {role === 'procurement' && (
               <Link href="/tenders/new" className="btn primary" data-create-tender="">+ Create tender</Link>
             )}
@@ -84,6 +95,37 @@ export default function Tenders() {
                 <EmptyState title={list.length ? 'No tender matches these filters' : 'No tenders here yet'}>
                   {view === 'open' && role === 'procurement' && list.length === 0 && <Link href="/tenders/new">Create the first tender</Link>}
                 </EmptyState>
+              ) : layout === 'table' ? (
+                <div className="card" data-tm-list={view} data-tm-table="">
+                  <div className="card-b" style={{ padding: 0, overflowX: 'auto' }}>
+                    <table className="tp-table">
+                      <thead><tr>
+                        <th>Reference</th><th>Title</th><th>Category</th><th>Status</th><th>Deadline</th>
+                        <th style={{ textAlign: 'right' }}>Bids</th><th style={{ textAlign: 'right' }}>Lowest bid</th><th>Approved supplier</th>
+                      </tr></thead>
+                      <tbody>
+                        {shown.map(t => {
+                          const st = statusOf(t);
+                          return (
+                            <tr key={t.id} onClick={() => router.push(`/tenders/${t.id}`)} style={{ cursor: 'pointer' }} data-tm-row={t.rfqNumber}>
+                              <td className="mono text-sm">{t.rfqNumber}</td>
+                              <td><b>{t.title}</b></td>
+                              <td className="text-sm">{t.categoryNames.join(', ') || '—'}</td>
+                              <td><StatusBadge cls={st.key}>{t.awardedTo ? 'Approved' : st.label}</StatusBadge></td>
+                              <td className="text-sm">
+                                {fmtDate(t.deadlineAt)}
+                                {t.accepting && <div className="text-mute">{timeLeft(t.deadlineAt)}</div>}
+                              </td>
+                              <td style={{ textAlign: 'right' }}>{t.bids}{t.accepting && t.bids > 0 && <div className="text-sm text-mute">sealed</div>}</td>
+                              <td style={{ textAlign: 'right' }}>{t.lowestBid !== null ? <span className="tp-money">{money(t.lowestBid, t.currency)}</span> : '—'}</td>
+                              <td>{t.awardedTo ?? '—'}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               ) : (
                 <div className="tp-grid" data-tm-list={view}>
                   {shown.map(t => (
