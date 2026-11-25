@@ -12,7 +12,7 @@ import { api } from '../../../lib/api';
 import { useSession } from '../../../lib/session';
 import {
   type Tender, TenderCard, StatTile, EmptyState, FilterBar, EMPTY_FILTER, applyFilter, categoriesOf,
-  StatusBadge, money, HeroArt, LayoutSwitch, TenderTable, useLayout,
+  StatusBadge, money, HeroArt, LayoutSwitch, TenderTable, useLayout, useSaved, type TenderFilter,
 } from '../../../components/tenders/kit';
 
 type Mine = {
@@ -36,13 +36,14 @@ export default function SupplierTenders() {
   const [mine, setMine] = useState<Mine | null>(null);
   const [me, setMe] = useState<Inbox['identity'] | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [f, setF] = useState(EMPTY_FILTER);
-  const tab = router.query.tab === 'mine' ? 'mine' : 'browse';
+  const [f, setF] = useSaved<TenderFilter>('tp:supplier:filter', EMPTY_FILTER);
+  const [savedTab, setSavedTab] = useSaved<'browse' | 'mine'>('tp:supplier:tab', 'browse');
+  const tab: 'browse' | 'mine' = router.query.tab === 'mine' || router.query.tab === 'browse'
+    ? router.query.tab : savedTab === 'mine' ? 'mine' : 'browse';
   const [layout, setLayout] = useLayout();
   const setTab = (k: 'browse' | 'mine') => {
-    const query: Record<string, string> = {};
-    if (k !== 'browse') query.tab = k;
-    if (layout === 'table') query.layout = 'table';
+    setSavedTab(k);
+    const query: Record<string, string> = { tab: k, layout };
     router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
   };
 

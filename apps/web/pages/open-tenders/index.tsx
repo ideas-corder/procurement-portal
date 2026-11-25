@@ -10,17 +10,17 @@ import { api } from '../../lib/api';
 import PublicFrame, { ONBOARDING_URL } from '../../components/tenders/PublicFrame';
 import {
   type Tender, TenderCard, StatTile, HeroArt, EmptyState, FilterBar, EMPTY_FILTER, applyFilter, categoriesOf,
-  LayoutSwitch, TenderTable, useLayout,
+  LayoutSwitch, TenderTable, useLayout, useSaved, type TenderFilter,
 } from '../../components/tenders/kit';
 
 type Board = { tenders: Tender[]; stats: { open: number; closingSoon: number; suppliers: number } };
 
 export default function OpenTenders() {
   const router = useRouter();
-  const [status, setStatus] = useState<'open' | 'closed'>('open');
+  const [status, setStatus] = useSaved<'open' | 'closed'>('tp:public:status', 'open');
   const [data, setData] = useState<Board | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [f, setF] = useState(EMPTY_FILTER);
+  const [f, setF] = useSaved<TenderFilter>('tp:public:filter', EMPTY_FILTER);
   const [layout, setLayout] = useLayout();
 
   useEffect(() => {

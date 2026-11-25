@@ -4,7 +4,7 @@
 // (shapeTender) and nothing is computed that the API did not already decide,
 // except display formatting and client-side filtering of a list already loaded.
 
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/router';
 
 // ─── shapes ──────────────────────────────────────────────────────────────────
@@ -316,14 +316,44 @@ export function categoriesOf(list: Tender[]): Array<{ code: string; name: string
 
 export type Layout = 'cards' | 'table';
 
-/** The list layout, kept in the URL (?layout=table) so a refresh or a tab change keeps it. */
+/**
+ * A small piece of list state remembered in this browser, so leaving a list
+ * (to open a tender) and coming back finds it as it was. `local` survives
+ * closing the browser; `session` lasts for the tab. Storage can be missing or
+ * blocked (private mode), so every access is guarded and the default is used.
+ */
+export function useSaved<T>(key: string, initial: T, where: 'local' | 'session' = 'session'): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(initial);
+  useEffect(() => {
+    try {
+      const store = where === 'local' ? window.localStorage : window.sessionStorage;
+      const raw = store.getItem(key);
+      if (raw !== null) setValue(JSON.parse(raw) as T);
+    } catch { /* keep the default */ }
+  }, [key]);
+  const set = (v: T) => {
+    setValue(v);
+    try {
+      const store = where === 'local' ? window.localStorage : window.sessionStorage;
+      store.setItem(key, JSON.stringify(v));
+    } catch { /* not remembered, still applied */ }
+  };
+  return [value, set];
+}
+
+/**
+ * The list layout. Remembered in this browser for every tender list, and
+ * mirrored in the URL (?layout=) so a shared link opens the same way. A
+ * layout in the URL wins over the remembered one.
+ */
 export function useLayout(): [Layout, (l: Layout) => void] {
   const router = useRouter();
-  const layout: Layout = router.query.layout === 'table' ? 'table' : 'cards';
+  const [saved, setSaved] = useSaved<Layout>('tp:layout', 'cards', 'local');
+  const q = router.query.layout;
+  const layout: Layout = q === 'table' || q === 'cards' ? q : saved === 'table' ? 'table' : 'cards';
   const set = (l: Layout) => {
-    const query = { ...router.query };
-    if (l === 'table') query.layout = 'table'; else delete query.layout;
-    router.replace({ pathname: router.pathname, query }, undefined, { shallow: true, scroll: false });
+    setSaved(l);
+    router.replace({ pathname: router.pathname, query: { ...router.query, layout: l } }, undefined, { shallow: true, scroll: false });
   };
   return [layout, set];
 }

@@ -12,7 +12,7 @@ import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import {
   type Tender, TenderCard, StatTile, EmptyState, FilterBar, EMPTY_FILTER, applyFilter, categoriesOf,
-  StatusBadge, money, Icon, LayoutSwitch, TenderTable, useLayout,
+  StatusBadge, money, Icon, LayoutSwitch, TenderTable, useLayout, useSaved, type TenderFilter,
 } from '../../components/tenders/kit';
 
 type ManagedTender = Tender & {
@@ -26,11 +26,17 @@ export default function Tenders() {
   const { session, ready } = useSession();
   const [data, setData] = useState<Overview | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [f, setF] = useState(EMPTY_FILTER);
+  // Tile and filters are remembered, so coming back from a tender finds the list as it was.
+  const [f, setF] = useSaved<TenderFilter>('tp:tenders:filter', EMPTY_FILTER);
+  const [savedView, setSavedView] = useSaved<View>('tp:tenders:view', 'open');
+  const VIEWS: View[] = ['open', 'closed', 'approved', 'all'];
   const q = String(router.query.view ?? '');
-  const view: View = (['open', 'closed', 'approved', 'all'] as View[]).includes(q as View) ? q as View : 'open';
+  const view: View = VIEWS.includes(q as View) ? q as View : VIEWS.includes(savedView) ? savedView : 'open';
   const [layout, setLayout] = useLayout();
-  const setView = (v: View) => router.replace({ pathname: router.pathname, query: { ...router.query, view: v } }, undefined, { shallow: true });
+  const setView = (v: View) => {
+    setSavedView(v);
+    router.replace({ pathname: router.pathname, query: { ...router.query, view: v } }, undefined, { shallow: true });
+  };
 
   useEffect(() => {
     if (!ready) return;
