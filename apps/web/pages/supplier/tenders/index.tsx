@@ -12,7 +12,7 @@ import { api } from '../../../lib/api';
 import { useSession } from '../../../lib/session';
 import {
   type Tender, TenderCard, StatTile, EmptyState, FilterBar, EMPTY_FILTER, applyFilter, categoriesOf,
-  StatusBadge, money, HeroArt,
+  StatusBadge, money, HeroArt, LayoutSwitch, TenderTable, useLayout,
 } from '../../../components/tenders/kit';
 
 type Mine = {
@@ -38,8 +38,13 @@ export default function SupplierTenders() {
   const [err, setErr] = useState<string | null>(null);
   const [f, setF] = useState(EMPTY_FILTER);
   const tab = router.query.tab === 'mine' ? 'mine' : 'browse';
-  const setTab = (k: 'browse' | 'mine') =>
-    router.replace({ pathname: router.pathname, query: k === 'browse' ? {} : { tab: k } }, undefined, { shallow: true });
+  const [layout, setLayout] = useLayout();
+  const setTab = (k: 'browse' | 'mine') => {
+    const query: Record<string, string> = {};
+    if (k !== 'browse') query.tab = k;
+    if (layout === 'table') query.layout = 'table';
+    router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
+  };
 
   useEffect(() => {
     if (!ready) return;
@@ -105,7 +110,7 @@ export default function SupplierTenders() {
         </button>
       </div>
 
-      <FilterBar f={f} set={setF} categories={cats} />
+      <FilterBar f={f} set={setF} categories={cats} extra={<LayoutSwitch layout={layout} set={setLayout} />} />
 
       {err && <div className="alert danger">{err}</div>}
       {!mine && !err && <div className="tp-empty">Loading your tenders…</div>}
@@ -114,6 +119,14 @@ export default function SupplierTenders() {
         <EmptyState title={browse.length ? 'No tender matches these filters' : 'No open tenders in your categories right now'}>
           New tenders appear here as soon as they are published. <a href="/open-tenders">See every public tender</a>.
         </EmptyState>
+      ) : layout === 'table' ? (
+        <div data-vendor-browse="">
+          <TenderTable rows={shownBrowse} tenderOf={t => t} onOpen={t => router.push(`/supplier/tenders/${t.id}`)}
+            extra={[
+              { head: 'Items', align: 'right', cell: t => t.lines.length },
+              { head: '', align: 'right', cell: () => <span className="btn sm primary">Bid now</span> },
+            ]} />
+        </div>
       ) : (
         <div className="tp-grid" data-vendor-browse="">
           {shownBrowse.map(t => (
@@ -127,6 +140,14 @@ export default function SupplierTenders() {
         <EmptyState title={myTenders.length ? 'No bid matches these filters' : 'You have not bid on a tender yet'}>
           Pick one from Browse tenders.
         </EmptyState>
+      ) : layout === 'table' ? (
+        <div data-vendor-mine="">
+          <TenderTable rows={shownMine} tenderOf={x => x.t} onOpen={x => router.push(`/supplier/tenders/${x.t.id}`)}
+            status={({ b }) => { const o = OUTCOME[b.status] ?? { cls: 'closed', label: b.status }; return <StatusBadge cls={o.cls}>{o.label}</StatusBadge>; }}
+            extra={[
+              { head: 'My bid', align: 'right', cell: ({ b, t }) => <b className="tp-money">{money(b.myBid?.total ?? null, t.currency)}</b> },
+            ]} />
+        </div>
       ) : (
         <div className="tp-grid" data-vendor-mine="">
           {shownMine.map(({ b, t }) => {

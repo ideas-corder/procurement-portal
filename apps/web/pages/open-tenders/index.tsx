@@ -10,6 +10,7 @@ import { api } from '../../lib/api';
 import PublicFrame, { ONBOARDING_URL } from '../../components/tenders/PublicFrame';
 import {
   type Tender, TenderCard, StatTile, HeroArt, EmptyState, FilterBar, EMPTY_FILTER, applyFilter, categoriesOf,
+  LayoutSwitch, TenderTable, useLayout,
 } from '../../components/tenders/kit';
 
 type Board = { tenders: Tender[]; stats: { open: number; closingSoon: number; suppliers: number } };
@@ -20,6 +21,7 @@ export default function OpenTenders() {
   const [data, setData] = useState<Board | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [f, setF] = useState(EMPTY_FILTER);
+  const [layout, setLayout] = useLayout();
 
   useEffect(() => {
     setData(null);
@@ -57,6 +59,7 @@ export default function OpenTenders() {
       <div className="tp-section-h">
         <h2>{status === 'open' ? 'Tenders open for bidding' : 'Recently closed tenders'}</h2>
         <div className="tp-chip-row">
+          <LayoutSwitch layout={layout} set={setLayout} />
           <button type="button" className={`tp-chip${status === 'open' ? ' on' : ''}`} onClick={() => setStatus('open')} data-public-status="open">Open</button>
           <button type="button" className={`tp-chip${status === 'closed' ? ' on' : ''}`} onClick={() => setStatus('closed')} data-public-status="closed">Closed</button>
         </div>
@@ -71,7 +74,16 @@ export default function OpenTenders() {
           {data.tenders.length ? 'Try clearing a filter.' : 'New tenders appear here as soon as they are published.'}
         </EmptyState>
       )}
-      {data && list.length > 0 && (
+      {data && list.length > 0 && layout === 'table' && (
+        <div data-public-tenders="" data-public-table="">
+          <TenderTable rows={list} tenderOf={t => t} onOpen={t => router.push(`/open-tenders/${t.id}`)}
+            extra={[
+              { head: 'Items', align: 'right', cell: t => t.lines.length },
+              { head: '', align: 'right', cell: () => <span className="btn sm">View tender</span> },
+            ]} />
+        </div>
+      )}
+      {data && list.length > 0 && layout === 'cards' && (
         <div className="tp-grid" data-public-tenders="">
           {list.map(t => (
             <TenderCard key={t.id} t={t} onOpen={() => router.push(`/open-tenders/${t.id}`)}

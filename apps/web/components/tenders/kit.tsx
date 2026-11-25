@@ -5,6 +5,7 @@
 // except display formatting and client-side filtering of a list already loaded.
 
 import type { ReactNode } from 'react';
+import { useRouter } from 'next/router';
 
 // ─── shapes ──────────────────────────────────────────────────────────────────
 
@@ -309,4 +310,88 @@ export function categoriesOf(list: Tender[]): Array<{ code: string; name: string
   const m = new Map<string, string>();
   for (const t of list) t.categories.forEach((c, i) => m.set(c, t.categoryNames[i] ?? c));
   return [...m.entries()].map(([code, name]) => ({ code, name })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// ─── cards / table switch ────────────────────────────────────────────────────
+
+export type Layout = 'cards' | 'table';
+
+/** The list layout, kept in the URL (?layout=table) so a refresh or a tab change keeps it. */
+export function useLayout(): [Layout, (l: Layout) => void] {
+  const router = useRouter();
+  const layout: Layout = router.query.layout === 'table' ? 'table' : 'cards';
+  const set = (l: Layout) => {
+    const query = { ...router.query };
+    if (l === 'table') query.layout = 'table'; else delete query.layout;
+    router.replace({ pathname: router.pathname, query }, undefined, { shallow: true, scroll: false });
+  };
+  return [layout, set];
+}
+
+export function LayoutSwitch({ layout, set }: { layout: Layout; set: (l: Layout) => void }) {
+  return (
+    <div role="group" aria-label="Show tenders as" className="tp-layout-switch" data-layout-switch="">
+      {(['cards', 'table'] as const).map(l => (
+        <button key={l} type="button" onClick={() => set(l)} aria-pressed={layout === l} data-layout={l}
+                className={`btn sm${layout === l ? ' primary' : ' ghost'}`}>
+          {l === 'cards' ? 'Cards' : 'Table'}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export type TenderColumn<T> = { head: string; cell: (row: T) => ReactNode; align?: 'left' | 'right' };
+
+/**
+ * The table form of a tender list. Reference, title, category, status and
+ * deadline for every row; a Budget column only when at least one tender states
+ * a budget (an unset budget is never shown); `extra` adds per-screen columns.
+ */
+export function TenderTable<T>({ rows, tenderOf, onOpen, status, extra = [], testId, nowMs = Date.now() }: {
+  rows: T[];
+  tenderOf: (row: T) => Tender;
+  onOpen: (row: T) => void;
+  /** Replace the status badge (e.g. a supplier's own outcome). */
+  status?: (row: T) => ReactNode;
+  extra?: Array<TenderColumn<T>>;
+  testId?: string;
+  nowMs?: number;
+}) {
+  const hasBudget = rows.some(r => { const t = tenderOf(r); return t.budgetMin !== null || t.budgetMax !== null; });
+  return (
+    <div className="card" data-tender-table={testId ?? ''}>
+      <div className="card-b" style={{ padding: 0, overflowX: 'auto' }}>
+        <table className="tp-table tp-list-table">
+          <thead><tr>
+            <th>Reference</th><th>Title</th><th>Category</th><th>Status</th><th>Deadline</th>
+            {hasBudget && <th>Budget</th>}
+            {extra.map(c => <th key={c.head} style={{ textAlign: c.align ?? 'left' }}>{c.head}</th>)}
+          </tr></thead>
+          <tbody>
+            {rows.map(r => {
+              const t = tenderOf(r);
+              const st = statusOf(t, nowMs);
+              return (
+                <tr key={t.id} onClick={() => onOpen(r)} tabIndex={0}
+                    onKeyDown={e => { if (e.key === 'Enter') onOpen(r); }}
+                    style={{ cursor: 'pointer' }} data-tender-row={t.rfqNumber}>
+                  <td className="mono text-sm" style={{ whiteSpace: 'nowrap' }}>{t.rfqNumber}</td>
+                  <td><b>{t.title}</b></td>
+                  <td className="text-sm">{t.categoryNames.join(', ') || '—'}</td>
+                  <td>{status ? status(r) : <StatusBadge cls={st.key}>{st.label}</StatusBadge>}</td>
+                  <td className="text-sm" style={{ whiteSpace: 'nowrap' }}>
+                    {fmtDate(t.deadlineAt)}
+                    {t.accepting && <div className="text-mute">{timeLeft(t.deadlineAt, nowMs)}</div>}
+                  </td>
+                  {hasBudget && <td className="text-sm">{t.budgetMin !== null || t.budgetMax !== null ? budgetText(t) : ''}</td>}
+                  {extra.map(c => <td key={c.head} style={{ textAlign: c.align ?? 'left' }}>{c.cell(r)}</td>)}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 }
