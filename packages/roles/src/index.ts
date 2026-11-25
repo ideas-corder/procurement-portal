@@ -117,7 +117,7 @@ export type ScreenId =
   | 'settings' | 'acknowledge'
   | 'vendor-onboard-public' | 'login'
   // The separate tender screens (feature/open-tender).
-  | 'tenders' | 'tender-requests' | 'tender-request-new' | 'supplier-tenders' | 'open-tenders';
+  | 'tenders' | 'supplier-tenders' | 'open-tenders';
 
 export type ScreenDef = {
   id: ScreenId;
@@ -188,12 +188,10 @@ export const SCREENS: ScreenDef[] = [
   { id: 'settings', label: 'Settings', roles: 'all', icon: 'i-settings', section: 'Library' },
   { id: 'acknowledge', label: 'Acknowledge request', roles: 'all', icon: 'i-mail', section: 'Library' },
 
-  // ── Tenders: the open-tender flow on its own screens. Not prototype screens;
-  // they read the same workflow (a tender is a PR -> HOD -> procurement ->
-  // open-tender RFQ). ─────────────────────────────────────────────────────
-  { id: 'tender-request-new', label: 'New Tender Request', roles: 'requester', icon: 'i-plus', section: 'Tenders' },
-  { id: 'tender-requests', label: 'Tender Requests', roles: 'requester,hod', icon: 'i-doc', section: 'Tenders' },
-  { id: 'tenders', label: 'Tender Management', roles: 'procurement,cs', icon: 'i-inbox', section: 'Tenders' },
+  // ── Tenders: a separate, simple flow. Procurement creates and publishes a
+  // tender, suppliers bid, procurement approves one supplier. No requester or
+  // HOD step. ─────────────────────────────────────────────────────────────
+  { id: 'tenders', label: 'Tenders', roles: 'procurement,cs', icon: 'i-inbox', section: 'Tenders' },
   { id: 'supplier-tenders', label: 'Tenders', roles: 'vendor', icon: 'i-inbox', section: 'Tenders' },
 
   // ── Public surfaces (full-screen, outside the app shell) ─────────────────

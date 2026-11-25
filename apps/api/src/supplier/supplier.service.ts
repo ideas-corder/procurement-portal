@@ -606,8 +606,8 @@ export class SupplierService {
             AND ${INVITABLE_VENDOR_PREDICATE}
             AND EXISTS (SELECT 1
                           FROM proc.rfq_lines rl
-                          JOIN proc.pr_lines pl          ON pl.id = rl.pr_line_id
-                          JOIN core.categories c         ON c.code = pl.category
+                          LEFT JOIN proc.pr_lines pl     ON pl.id = rl.pr_line_id
+                          JOIN core.categories c         ON c.code = COALESCE(rl.category, pl.category)
                           JOIN core.vendor_categories vc ON vc.category_id = c.id AND vc.is_active
                          WHERE rl.rfq_id = rf.id AND vc.vendor_id = v.id)
             AND NOT EXISTS (SELECT 1 FROM proc.rfq_invitations i
@@ -621,8 +621,9 @@ export class SupplierService {
                 rf.state AS rfq_state, rf.deadline_at, rf.currency,
                 (rf.deadline_at <= now()) AS past_deadline,
                 q.version AS my_version, q.total_amount AS my_total,
-                (dec.id IS NOT NULL) AS decided,
-                (dec.id IS NOT NULL AND (
+                -- Direct tenders are decided by procurement's approval on the tender.
+                (dec.id IS NOT NULL OR rf.awarded_vendor_id IS NOT NULL) AS decided,
+                (rf.awarded_vendor_id = $1::uuid) OR (dec.id IS NOT NULL AND (
                    EXISTS (SELECT 1 FROM proc.cs_line_awards a
                             WHERE a.cs_id = dec.id AND a.vendor_id = $1::uuid
                               AND a.superseded_at IS NULL)

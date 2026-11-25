@@ -8,23 +8,18 @@ import { AttachmentsService } from '../attachments/attachments.service';
 import { isSealed, maskBids } from '../sourcing/tender.seal';
 
 /**
- * The tender-management read model and the tender document paths.
+ * Tenders: a separate, simple flow.
  *
- * This adds NO new workflow. A tender is still an RFQ with
- * sourcing_mode = 'open_tender' behind a PR that went HOD -> procurement; bids
- * are still quotations; CS, finance and D365 are unchanged. What lives here is
- * the separate tender UI's view of that same data:
+ *   procurement creates a tender and publishes it (create)  ->  it is live
+ *   suppliers bid; prices are sealed until the deadline
+ *   after the deadline procurement approves ONE supplier (approve)  ->  done
  *
- *   - procurement's overview: tender requests ready to publish + every tender
- *     with its bid count (prices sealed until the deadline),
- *   - the tender requests list for requesters and HODs,
- *   - the public open-tender listing (no login),
- *   - a supplier's view of one tender, and
- *   - tender documents: published by procurement (public), and a supplier's
- *     own bid document (private to the bid).
+ * A tender is a proc.rfq row with sourcing_mode = 'open_tender' and no PR
+ * (migration 080). Tenders posted earlier from a PR still show here and keep
+ * their CS route. Also here: the public listing (no login), a supplier's view
+ * of one tender, and tender documents.
  */
 
-const STAFF_TENDER_ROLES = 'procurement,cs,hod,requester,finance,cfo,mc,audit';
 const MANAGE_ROLES = 'procurement,cs';
 
 /** The shared tender columns, read the same way for every audience. */
@@ -32,21 +27,24 @@ const TENDER_SELECT = `
   SELECT rf.id, rf.rfq_number, rf.title, rf.tender_notes, rf.state, rf.currency,
          rf.deadline_at, rf.issued_at, rf.budget_min, rf.budget_max, rf.security_deposit,
          rf.sourcing_mode, rf.pr_id,
+         rf.awarded_vendor_id, rf.awarded_at, rf.award_note,
+         (SELECT legal_name FROM core.vendors WHERE id = rf.awarded_vendor_id) AS approved_vendor,
          (rf.state = 'Open' AND rf.deadline_at > now()) AS accepting,
          pr.pr_number, pr.status AS pr_status, pr.title AS pr_title, pr.estimated_amount,
          d.name AS department,
-         (SELECT array_agg(DISTINCT pl.category ORDER BY pl.category)
-            FROM proc.rfq_lines rl JOIN proc.pr_lines pl ON pl.id = rl.pr_line_id
-           WHERE rl.rfq_id = rf.id AND pl.category IS NOT NULL) AS categories,
+         -- A line's category is its own (direct tenders) or its PR line's.
+         (SELECT array_agg(DISTINCT COALESCE(rl.category, pl.category) ORDER BY COALESCE(rl.category, pl.category))
+            FROM proc.rfq_lines rl LEFT JOIN proc.pr_lines pl ON pl.id = rl.pr_line_id
+           WHERE rl.rfq_id = rf.id AND COALESCE(rl.category, pl.category) IS NOT NULL) AS categories,
          -- Same order as \`categories\` (by code), so the two arrays pair up.
          (SELECT array_agg(x.name ORDER BY x.code) FROM (
             SELECT DISTINCT c.code, c.name
-              FROM proc.rfq_lines rl JOIN proc.pr_lines pl ON pl.id = rl.pr_line_id
-              JOIN core.categories c ON c.code = pl.category
+              FROM proc.rfq_lines rl LEFT JOIN proc.pr_lines pl ON pl.id = rl.pr_line_id
+              JOIN core.categories c ON c.code = COALESCE(rl.category, pl.category)
              WHERE rl.rfq_id = rf.id) x) AS category_names,
          COALESCE((SELECT jsonb_agg(jsonb_build_object(
                      'line_no', rl.line_no, 'description', rl.description,
-                     'quantity', rl.quantity, 'uom', rl.uom, 'category', pl.category)
+                     'quantity', rl.quantity, 'uom', rl.uom, 'category', COALESCE(rl.category, pl.category))
                    ORDER BY rl.line_no)
                      FROM proc.rfq_lines rl LEFT JOIN proc.pr_lines pl ON pl.id = rl.pr_line_id
                     WHERE rl.rfq_id = rf.id), '[]'::jsonb) AS lines,
@@ -60,7 +58,7 @@ const TENDER_SELECT = `
          (SELECT count(DISTINCT q.vendor_id)::int FROM proc.quotations q
            WHERE q.rfq_id = rf.id AND q.state IN ('Submitted','Awarded','Rejected')) AS bids
     FROM proc.rfq rf
-    JOIN proc.purchase_requisitions pr ON pr.id = rf.pr_id
+    LEFT JOIN proc.purchase_requisitions pr ON pr.id = rf.pr_id
     LEFT JOIN core.departments d ON d.id = pr.department_id
    WHERE rf.sourcing_mode = 'open_tender' AND rf.state <> 'Cancelled'`;
 
@@ -112,25 +110,7 @@ export class TendersService {
       throw new ForbiddenException('Tender management is for Procurement and CS.');
     }
     const ctx = { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true };
-    const [ready, tenders] = await Promise.all([
-      this.db.query<any>(
-        `SELECT pr.id, pr.pr_number, pr.title, pr.estimated_amount, pr.created_at, pr.required_by_date,
-                u.display_name AS requester, d.name AS department,
-                COALESCE((SELECT jsonb_agg(jsonb_build_object('line_no', pl.line_no,
-                            'description', COALESCE(pl.description, it.name), 'quantity', pl.quantity,
-                            'uom', pl.uom, 'category', pl.category) ORDER BY pl.line_no)
-                            FROM proc.pr_lines pl LEFT JOIN core.items it ON it.id = pl.item_id
-                           WHERE pl.pr_id = pr.id AND pl.rejected = false), '[]'::jsonb) AS lines
-           FROM proc.purchase_requisitions pr
-           JOIN core.users u ON u.id = pr.requester_user_id
-           LEFT JOIN core.departments d ON d.id = pr.department_id
-          WHERE pr.sourcing_preference = 'tender'
-            AND pr.status = 'IN_PROCUREMENT_REVIEW'
-            AND NOT EXISTS (SELECT 1 FROM proc.rfq r WHERE r.pr_id = pr.id AND r.state <> 'Cancelled')
-          ORDER BY pr.created_at`,
-        [], ctx,
-      ),
-      this.db.query<any>(
+    const tenders = await this.db.query<any>(
         `SELECT t.*,
                 -- The lowest bid is a price: NULL while sealed.
                 CASE WHEN t.accepting THEN NULL ELSE
@@ -138,6 +118,7 @@ export class TendersService {
                     WHERE q.rfq_id = t.id AND q.state IN ('Submitted','Awarded','Rejected')) END AS lowest_bid,
                 (SELECT v.legal_name FROM proc.quotations q JOIN core.vendors v ON v.id = q.vendor_id
                   WHERE q.rfq_id = t.id AND q.state = 'Awarded' LIMIT 1) AS awarded_to,
+                t.approved_vendor AS direct_award_to,
                 (SELECT v.legal_name FROM proc.comparative_statements cs
                    JOIN proc.cs_line_awards a ON a.cs_id = cs.id AND a.superseded_at IS NULL
                    JOIN core.vendors v ON v.id = a.vendor_id
@@ -146,23 +127,9 @@ export class TendersService {
           ORDER BY t.accepting DESC, t.deadline_at DESC
           LIMIT 300`,
         [], ctx,
-      ),
-    ]);
+      );
 
     return {
-      readyToPublish: ready.rows.map((r: any) => ({
-        prId: r.id,
-        prNumber: r.pr_number,
-        title: r.title,
-        estimatedAmount: num(r.estimated_amount),
-        requester: r.requester,
-        department: r.department,
-        createdAt: r.created_at,
-        requiredBy: r.required_by_date,
-        lines: json(r.lines).map((l: any) => ({
-          lineNo: Number(l.line_no), description: l.description, quantity: num(l.quantity), uom: l.uom, category: l.category ?? null,
-        })),
-      })),
       tenders: tenders.rows.map((r: any) => ({
         ...shapeTender(r),
         prId: r.pr_id,
@@ -172,7 +139,8 @@ export class TendersService {
         biddersJoined: Number(r.bidders_joined ?? 0),
         bids: Number(r.bids ?? 0),
         lowestBid: num(r.lowest_bid),
-        awardedTo: r.awarded_to ?? r.line_award_to ?? null,
+        awardedTo: r.direct_award_to ?? r.awarded_to ?? r.line_award_to ?? null,
+        direct: !r.pr_id,
       })),
     };
   }
@@ -223,10 +191,10 @@ export class TendersService {
       notes: b.notes ?? null,
       attachments: json(b.attachments),
     }));
-    const cs = await this.db.query<any>(
+    const cs = row.pr_id ? await this.db.query<any>(
       `SELECT id, cs_number, state FROM proc.comparative_statements WHERE pr_id = $1::uuid ORDER BY cs_round DESC LIMIT 1`,
       [row.pr_id], ctx,
-    );
+    ) : { rows: [] as any[] };
 
     return {
       tender: {
@@ -236,6 +204,13 @@ export class TendersService {
         prStage: row.pr_status,
         estimatedAmount: num(row.estimated_amount),
         sealed,
+        // Direct tenders (no PR): procurement approves one bidder after the deadline.
+        direct: !row.pr_id,
+        approvedVendorId: row.awarded_vendor_id ?? null,
+        approvedVendor: row.approved_vendor ?? null,
+        approvedAt: row.awarded_at ?? null,
+        approvalNote: row.award_note ?? null,
+        canApprove: !row.pr_id && !row.awarded_vendor_id && !sealed && row.state !== 'Cancelled',
       },
       // Sealed until the deadline: who has bid is visible, prices are not.
       bids: sealed ? maskBids(shaped) : shaped,
@@ -243,61 +218,143 @@ export class TendersService {
     };
   }
 
-  // ── requesters and HODs: GET /tenders/requests ─────────────────────────────
-  async requests(user: { id: string; role: string; costCenterIds: string[] }) {
-    if (!roleAllowed(user.role, STAFF_TENDER_ROLES)) {
-      throw new ForbiddenException('not permitted');
+  // ── procurement: POST /tenders — create AND publish a direct tender ───────
+  /**
+   * The simple tender flow: procurement writes the tender and it is live at
+   * once. No PR, no requester, no HOD. Bids are sealed until the deadline,
+   * then procurement approves one supplier (approve() below) and that is the end.
+   */
+  async create(user: { id: string; role: string; costCenterIds: string[] }, body: any) {
+    if (!roleAllowed(user.role, 'procurement')) {
+      throw new ForbiddenException('Only Procurement can create a tender.');
     }
-    // Normal session context: RLS decides which requests this user may see,
-    // exactly as it does for the PR lists.
-    const r = await this.db.query<any>(
-      `SELECT pr.id, pr.pr_number, pr.title, pr.status, pr.estimated_amount, pr.created_at,
-              pr.required_by_date, pr.requester_user_id, u.display_name AS requester, d.name AS department,
-              EXISTS (SELECT 1 FROM proc.pr_departments pd
-                       WHERE pd.pr_id = pr.id AND pd.hod_user_id = $1::uuid AND pd.hod_status = 'pending') AS awaiting_me,
-              COALESCE((SELECT jsonb_agg(jsonb_build_object('line_no', pl.line_no,
-                          'description', COALESCE(pl.description, it.name), 'quantity', pl.quantity,
-                          'uom', pl.uom, 'category', pl.category, 'unit_price_est', pl.unit_price_est)
-                          ORDER BY pl.line_no)
-                          FROM proc.pr_lines pl LEFT JOIN core.items it ON it.id = pl.item_id
-                         WHERE pl.pr_id = pr.id), '[]'::jsonb) AS lines,
-              (SELECT jsonb_build_object('id', rf.id, 'rfq_number', rf.rfq_number, 'state', rf.state,
-                                         'deadline_at', rf.deadline_at,
-                                         'accepting', (rf.state = 'Open' AND rf.deadline_at > now()))
-                 FROM proc.rfq rf WHERE rf.pr_id = pr.id AND rf.state <> 'Cancelled'
-                ORDER BY rf.created_at DESC LIMIT 1) AS tender
-         FROM proc.purchase_requisitions pr
-         JOIN core.users u ON u.id = pr.requester_user_id
-         LEFT JOIN core.departments d ON d.id = pr.department_id
-        WHERE pr.sourcing_preference = 'tender'
-        ORDER BY pr.created_at DESC
-        LIMIT 300`,
-      [user.id],
-      { userId: user.id, role: user.role, costCenterIds: user.costCenterIds },
+    const title = String(body?.title ?? '').trim();
+    if (title.length < 3 || title.length > 200) throw new BadRequestException('Give the tender a title (3–200 characters).');
+    const notes = String(body?.notes ?? '').trim();
+    if (notes.length > 4000) throw new BadRequestException('The description must be at most 4000 characters.');
+
+    const deadline = new Date(body?.deadlineAt ?? '');
+    if (Number.isNaN(deadline.getTime())) throw new BadRequestException('Choose a bidding deadline.');
+    // proc.rfq requires deadline >= created_at + 24h; a minute of slack for the round trip.
+    if (deadline.getTime() < Date.now() + 24 * 3600e3 + 60e3) {
+      throw new BadRequestException('The deadline must be at least 24 hours from now.');
+    }
+
+    const items: any[] = Array.isArray(body?.items) ? body.items : [];
+    if (items.length === 0) throw new BadRequestException('Add at least one item.');
+    if (items.length > 50) throw new BadRequestException('A tender can have at most 50 items.');
+    const lines = items.map((it, i) => {
+      const description = String(it?.description ?? '').trim();
+      const quantity = Number(it?.quantity);
+      const uom = String(it?.uom ?? 'EA').trim() || 'EA';
+      const category = String(it?.category ?? body?.category ?? '').trim();
+      if (!description) throw new BadRequestException(`Item ${i + 1}: description is required.`);
+      if (!Number.isFinite(quantity) || quantity <= 0) throw new BadRequestException(`Item ${i + 1}: quantity must be above 0.`);
+      if (!category) throw new BadRequestException(`Item ${i + 1}: choose a category.`);
+      return { description, quantity, uom, category };
+    });
+
+    const n = (v: any) => (v === null || v === undefined || v === '' ? null : Number(v));
+    const budgetMin = n(body?.budgetMin), budgetMax = n(body?.budgetMax), deposit = n(body?.securityDeposit);
+    for (const [k, v] of [['Minimum budget', budgetMin], ['Maximum budget', budgetMax], ['Security deposit', deposit]] as const) {
+      if (v !== null && (!Number.isFinite(v) || v < 0)) throw new BadRequestException(`${k} must be a positive number.`);
+    }
+    if (budgetMin !== null && budgetMax !== null && budgetMin > budgetMax) {
+      throw new BadRequestException('The minimum budget cannot be above the maximum.');
+    }
+    const currency = String(body?.currency ?? 'PKR').trim().toUpperCase() || 'PKR';
+
+    const ctx = { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true };
+    // Validate every category before writing anything.
+    const cats = [...new Set(lines.map(l => l.category))];
+    const known = await this.db.query<any>(
+      `SELECT code FROM core.categories WHERE code = ANY($1::text[])`, [`{${cats.join(',')}}`], ctx,
     );
-    return {
-      requests: r.rows.map((x: any) => {
-        const t = x.tender ? (typeof x.tender === 'string' ? JSON.parse(x.tender) : x.tender) : null;
-        return {
-          prId: x.id,
-          prNumber: x.pr_number,
-          title: x.title,
-          stage: x.status,
-          estimatedAmount: num(x.estimated_amount),
-          createdAt: x.created_at,
-          requiredBy: x.required_by_date,
-          requester: x.requester,
-          mine: x.requester_user_id === user.id,
-          awaitingMe: x.awaiting_me === true || (user.role === 'hod' && x.status === 'IN_HOD_REVIEW' && x.awaiting_me === true),
-          department: x.department,
-          lines: json(x.lines).map((l: any) => ({
-            lineNo: Number(l.line_no), description: l.description, quantity: num(l.quantity),
-            uom: l.uom, category: l.category ?? null, unitPriceEst: num(l.unit_price_est),
-          })),
-          tender: t ? { id: t.id, rfqNumber: t.rfq_number, state: t.state, deadlineAt: t.deadline_at, accepting: t.accepting === true } : null,
-        };
-      }),
-    };
+    const knownSet = new Set(known.rows.map((r: any) => r.code));
+    const unknown = cats.filter(c => !knownSet.has(c));
+    if (unknown.length) throw new BadRequestException(`Unknown category: ${unknown.join(', ')}`);
+
+    return this.db.withTransaction(ctx, async (run) => {
+      const no = await run<{ rfq_number: string }>(`SELECT proc.fn_next_rfq_number() AS rfq_number`);
+      const ins = await run<any>(
+        `INSERT INTO proc.rfq
+           (rfq_number, pr_id, created_by_user_id, deadline_at, initial_deadline_at, state, currency,
+            created_at, issued_at, title, sourcing_mode, tender_notes, budget_min, budget_max, security_deposit)
+         VALUES ($1, NULL, $2::uuid, $3::timestamptz, $3::timestamptz, 'Open', $4,
+                 now(), now(), $5, 'open_tender', $6, $7, $8, $9)
+         RETURNING id, rfq_number, deadline_at`,
+        [no.rows[0].rfq_number, user.id, deadline.toISOString(), currency, title, notes || null,
+         budgetMin, budgetMax, deposit],
+      );
+      const rfq = ins.rows[0];
+      for (let i = 0; i < lines.length; i++) {
+        const l = lines[i];
+        await run(
+          `INSERT INTO proc.rfq_lines (rfq_id, pr_line_id, line_no, description, quantity, uom, category)
+           VALUES ($1::uuid, NULL, $2, $3, $4, $5, $6) RETURNING line_no`,
+          [rfq.id, i + 1, l.description, l.quantity, l.uom, l.category],
+        );
+      }
+      await run(
+        `INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
+         VALUES ($1::uuid, 'proc.rfq', $2::uuid, 'create', NULL, $3::jsonb, NULL)`,
+        [user.id, rfq.id, JSON.stringify({ rfq_number: rfq.rfq_number, title, deadline_at: rfq.deadline_at, lines: lines.length })],
+      );
+      return { id: rfq.id, rfqNumber: rfq.rfq_number, deadlineAt: rfq.deadline_at };
+    });
+  }
+
+  // ── procurement: POST /tenders/:rfqId/approve — pick the winner ───────────
+  async approve(rfqId: string, user: { id: string; role: string; costCenterIds: string[] }, body: any) {
+    if (!roleAllowed(user.role, 'procurement')) {
+      throw new ForbiddenException('Only Procurement can approve a supplier.');
+    }
+    const vendorId = String(body?.vendorId ?? '');
+    if (!/^[0-9a-f-]{36}$/i.test(vendorId)) throw new BadRequestException('Choose the supplier to approve.');
+    const note = String(body?.note ?? '').trim().slice(0, 1000) || null;
+    const ctx = { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true };
+
+    const t = await this.db.query<any>(
+      `SELECT id, rfq_number, state, pr_id, awarded_vendor_id, (deadline_at <= now()) AS past_deadline
+         FROM proc.rfq WHERE id = $1::uuid AND sourcing_mode = 'open_tender'`,
+      [rfqId], ctx,
+    );
+    const row = t.rows[0];
+    if (!row) throw new NotFoundException('tender not found');
+    if (row.pr_id) throw new ConflictException('This tender came from a purchase requisition; it is decided through the comparative statement.');
+    if (row.awarded_vendor_id || row.state === 'Awarded') throw new ConflictException(`${row.rfq_number} already has an approved supplier.`);
+    if (row.state === 'Cancelled') throw new ConflictException(`${row.rfq_number} was cancelled.`);
+    if (row.past_deadline !== true) throw new ConflictException('Bids are sealed until the deadline. You can approve a supplier after it passes.');
+
+    const bid = await this.db.query<any>(
+      `SELECT q.id, v.legal_name FROM proc.quotations q JOIN core.vendors v ON v.id = q.vendor_id
+        WHERE q.rfq_id = $1::uuid AND q.vendor_id = $2::uuid AND q.state = 'Submitted'
+        ORDER BY q.version DESC LIMIT 1`,
+      [rfqId, vendorId], ctx,
+    );
+    if (!bid.rows[0]) throw new BadRequestException('That supplier has no bid on this tender.');
+
+    return this.db.withTransaction(ctx, async (run) => {
+      const upd = await run<any>(
+        `UPDATE proc.rfq SET state = 'Awarded', awarded_vendor_id = $2::uuid, awarded_at = now(),
+                awarded_by_user_id = $3::uuid, award_note = $4
+          WHERE id = $1::uuid AND awarded_vendor_id IS NULL
+          RETURNING awarded_at`,
+        [rfqId, vendorId, user.id, note],
+      );
+      if (upd.rows.length === 0) throw new ConflictException(`${row.rfq_number} already has an approved supplier.`);
+      await run(
+        `UPDATE proc.quotations SET state = CASE WHEN id = $2::uuid THEN 'Awarded' ELSE 'Rejected' END
+          WHERE rfq_id = $1::uuid AND state = 'Submitted' RETURNING id`,
+        [rfqId, bid.rows[0].id],
+      );
+      await run(
+        `INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
+         VALUES ($1::uuid, 'proc.rfq', $2::uuid, 'approve', NULL, $3::jsonb, $4)`,
+        [user.id, rfqId, JSON.stringify({ rfq_number: row.rfq_number, vendor_id: vendorId, vendor: bid.rows[0].legal_name }), note],
+      );
+      return { id: rfqId, rfqNumber: row.rfq_number, state: 'Awarded', approvedVendor: bid.rows[0].legal_name, approvedAt: upd.rows[0].awarded_at };
+    });
   }
 
   // ── procurement: tender documents ──────────────────────────────────────────
@@ -393,8 +450,8 @@ export class TendersService {
     const me = await this.db.query<any>(
       `SELECT i.id AS invitation_id,
               EXISTS (SELECT 1 FROM proc.rfq_lines rl
-                        JOIN proc.pr_lines pl ON pl.id = rl.pr_line_id
-                        JOIN core.categories c ON c.code = pl.category
+                        LEFT JOIN proc.pr_lines pl ON pl.id = rl.pr_line_id
+                        JOIN core.categories c ON c.code = COALESCE(rl.category, pl.category)
                         JOIN core.vendor_categories vc ON vc.category_id = c.id AND vc.is_active
                        WHERE rl.rfq_id = $1::uuid AND vc.vendor_id = $2::uuid) AS in_category,
               q.version, q.total_amount, q.submitted_at, q.state AS quote_state, q.lead_time_days,

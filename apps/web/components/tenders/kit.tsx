@@ -78,7 +78,7 @@ export function statusOf(t: Pick<Tender, 'accepting' | 'status' | 'deadlineAt'>,
     const soon = new Date(t.deadlineAt).getTime() - nowMs < 3 * 86400e3;
     return soon ? { key: 'soon', label: 'Closing soon' } : { key: 'open', label: 'Open' };
   }
-  if (t.status === 'Awarded') return { key: 'awarded', label: 'Awarded' };
+  if (t.status === 'Awarded') return { key: 'awarded', label: 'Approved' };
   return { key: 'closed', label: 'Closed' };
 }
 
@@ -204,7 +204,8 @@ export function TenderCard({ t, onOpen, badge, footerRight, children, testId }: 
       </div>
       {t.notes && <div className="tp-card-notes">{t.notes}</div>}
       <div className="tp-card-meta">
-        <span title="Budget"><Icon name="wallet" size={13} /> <b>{budgetText(t)}</b></span>
+        {/* Budget only when procurement stated one; nothing at all otherwise. */}
+        {(t.budgetMin !== null || t.budgetMax !== null) && <span title="Budget"><Icon name="wallet" size={13} /> <b>{budgetText(t)}</b></span>}
         {t.securityDeposit !== null && <span title="Security deposit"><Icon name="shield" size={13} /> Deposit <b>{money(t.securityDeposit, t.currency)}</b></span>}
         <span title="Items"><Icon name="tag" size={13} /> {t.lines.length} item{t.lines.length === 1 ? '' : 's'}</span>
         {t.documents.length > 0 && <span title="Documents"><Icon name="doc" size={13} /> {t.documents.length} doc{t.documents.length === 1 ? '' : 's'}</span>}

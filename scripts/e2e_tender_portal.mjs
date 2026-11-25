@@ -1,5 +1,6 @@
-// E2E — the tender portal API: tender requests, published terms and documents,
-// public listing, bid documents, one final bid, and the split-child HOD fix.
+// E2E — the tender portal API for a tender posted from a PR: published terms and
+// documents, public listing, bid documents, one final bid, and the split-child
+// HOD fix. (The simple direct-tender flow is e2e_tender_direct.mjs.)
 //
 //   node scripts/e2e_tender_portal.mjs
 //
@@ -56,7 +57,7 @@ const V1 = await newSupplier('Omar');
 const V2 = await newSupplier('Sana');
 
 // ── 1. tender request ────────────────────────────────────────────────────────
-step('1. requester raises a tender request, HOD sees it apart');
+step('1. a PR approved by the HOD, ready for procurement');
 const cc = (await api('/lookups/cost-centers', { token: requester })).data?.[0]?.id;
 const pr = await api('/pr', { method: 'POST', token: requester, body: {
   sourcingPreference: 'tender', scope: 'Tender request e2e', expenseType: 'OPEX', costCenterId: cc,
@@ -64,19 +65,8 @@ const pr = await api('/pr', { method: 'POST', token: requester, body: {
   lines: [{ itemId: LAPTOP, quantity: 1, uom: 'EA', unitPriceEst: 30000 }] } });
 const prId = pr.data?.id;
 check(ok2xx(pr) && sql(`SELECT sourcing_preference FROM proc.purchase_requisitions WHERE id='${prId}'`)[0][0] === 'tender', 'tender request stored as sourcing_preference=tender');
-const mine = (await api('/tenders/requests', { token: requester })).data?.requests ?? [];
-check(mine.some(r => r.prId === prId && r.mine), 'requester sees it in My tender requests');
-const hodList = (await api('/tenders/requests', { token: hod })).data?.requests ?? [];
-const forHod = hodList.find(r => r.prId === prId);
-check(forHod && forHod.awaitingMe === true, 'HOD sees it on the Tender Requests page, awaiting them', forHod);
-const plain = await api('/pr', { method: 'POST', token: requester, body: {
-  scope: 'plain', expenseType: 'OPEX', costCenterId: cc, requiredByDate: '2026-12-31', title: `Plain PR ${run}`,
-  lines: [{ itemId: LAPTOP, quantity: 1, uom: 'EA', unitPriceEst: 30000 }] } });
-check(!((await api('/tenders/requests', { token: hod })).data.requests.some(r => r.prId === plain.data.id)), 'an ordinary PR does not appear among tender requests');
 await api(`/pr/${prId}/advance`, { method: 'POST', token: hod, body: { lineDecisions: { 0: 'approved' }, reason: 'ok' } });
 check(stageOf(prId) === 'IN_PROCUREMENT_REVIEW', 'HOD approval routes it as usual');
-const ov = (await api('/tenders/overview', { token: procurement })).data;
-check(ov.readyToPublish.some(r => r.prId === prId), 'procurement sees it under Ready to publish');
 check((await api('/tenders/overview', { token: requester })).status === 403, 'requester cannot open tender management');
 
 // ── 2. publish with terms and documents ──────────────────────────────────────
@@ -89,7 +79,7 @@ const posted = await api(`/pr/${prId}/tender`, { method: 'POST', token: procurem
   notes: 'Dell Latitude or equivalent.', budgetMin: 25000, budgetMax: 32000, securityDeposit: 2000 } });
 const rfqId = posted.data?.rfq?.id;
 check(ok2xx(posted) && posted.data.rfq.budget_min === 25000 && posted.data.rfq.security_deposit === 2000, 'tender posted with budget 25k-32k and deposit 2k', posted.data?.rfq);
-check(!ov.tenders.some(t => t.id === rfqId) && !(await api('/tenders/overview', { token: procurement })).data.readyToPublish.some(r => r.prId === prId), 'it leaves Ready to publish once posted');
+check((await api('/tenders/overview', { token: procurement })).data.tenders.some(t => t.id === rfqId), 'it is listed in tender management');
 const doc = await upload(`/tenders/${rfqId}/documents`, procurement, 'specs.pdf', '%PDF-1.4 tender specs ' + run);
 check(ok2xx(doc) && doc.data?.id, 'procurement publishes a tender document', `${doc.status} ${JSON.stringify(doc.data)}`);
 const doc2 = await upload(`/tenders/${rfqId}/documents`, procurement, 'old.pdf', '%PDF old');

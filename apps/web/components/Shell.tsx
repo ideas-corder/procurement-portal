@@ -104,8 +104,6 @@ const ROUTES: Record<string, string> = {
   'vendor-onboard-public': '/onboarding',
   // The separate tender screens.
   tenders: '/tenders',
-  'tender-requests': '/tenders/requests',
-  'tender-request-new': '/tenders/request',
   'supplier-tenders': '/supplier/tenders',
   'open-tenders': '/open-tenders',
 };

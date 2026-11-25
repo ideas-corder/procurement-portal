@@ -49,7 +49,7 @@ const left = (iso: string) => {
 
 // Suggestions are part of the interface, which is English. Only answers follow
 // the question's language.
-const SUGGESTIONS = ['Which tenders are open?', 'Which tenders close this week?', 'How many tender requests are pending?', 'Give me a summary'];
+const SUGGESTIONS = ['Which tenders are open?', 'Which tenders close this week?', 'Which tenders are waiting for approval?', 'Give me a summary'];
 
 @Injectable()
 export class AssistantService {
@@ -176,7 +176,7 @@ export class AssistantService {
           const head = ur
             ? `**${t.rfqNumber}** par best value bid **${best.vendor_name}** ki hai (score ${Math.round(best.weighted_score)}/100). Hisaab: rate 60%, delivery 30%, warranty 10% (CS wala formula).\n`
             : `Best value on **${t.rfqNumber}** is **${best.vendor_name}** (score ${Math.round(best.weighted_score)}/100), weighing price 60%, delivery 30%, warranty 10% (the CS formula).\n`;
-          return reply(head + lines.join('\n') + (ur ? '\nAakhri faisla CS review mein hoga.' : '\nThe final decision is made in the CS review.'), [link(t)]);
+          return reply(head + lines.join('\n') + (ur ? '\nSupplier aap tender ke page par approve karte hain.' : '\nYou approve the supplier on the tender page.'), [link(t)]);
         }
 
         const lines = priced.map((b, i) =>
@@ -188,20 +188,15 @@ export class AssistantService {
       }
 
       case 'pending': {
-        const ready = ov.readyToPublish;
-        const hod = await this.db.query<any>(
-          `SELECT count(*)::int AS n FROM proc.purchase_requisitions
-            WHERE sourcing_preference = 'tender' AND status = 'IN_HOD_REVIEW'`,
-          [], { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true },
-        );
-        const atHod = Number(hod.rows[0]?.n ?? 0);
-        const lines = ready.slice(0, 6).map(r => `• **${r.prNumber}** ${r.title} — ${pkr(r.estimatedAmount)} (${r.department ?? '—'})`);
+        // Tenders whose bidding has closed and still need a supplier approved.
+        const waiting = ov.tenders.filter(t => !t.accepting && !t.awardedTo && t.status !== 'Awarded');
+        const lines = waiting.slice(0, 6).map(t => `• **${t.rfqNumber}** ${t.title} — ${t.bids} ${ur ? 'bids' : `bid${t.bids === 1 ? '' : 's'}`}`);
         return reply(
           (ur
-            ? `**${ready.length}** tender requests HOD se approve ho kar publish ke intezar mein hain, aur **${atHod}** abhi HOD ke paas hain.`
-            : `**${ready.length}** tender request${ready.length === 1 ? ' is' : 's are'} approved and waiting to be published; **${atHod}** ${atHod === 1 ? 'is' : 'are'} still with the HOD.`)
+            ? `**${waiting.length}** tender band ho chuke hain aur supplier approve hona baqi hai.`
+            : `**${waiting.length}** tender${waiting.length === 1 ? ' has' : 's have'} closed and ${waiting.length === 1 ? 'is' : 'are'} waiting for a supplier to be approved.`)
           + (lines.length ? '\n' + lines.join('\n') : ''),
-          ready.length ? [{ label: 'Open Ready to publish', href: '/tenders?view=ready' }] : [],
+          waiting.length ? [{ label: 'Open closed tenders', href: '/tenders?view=closed' }] : [],
         );
       }
 
@@ -238,15 +233,15 @@ export class AssistantService {
         const awarded = ov.tenders.filter(t => !t.accepting && (t.awardedTo || t.status === 'Awarded'));
         const bidsOpen = open.reduce((s, t) => s + t.bids, 0);
         return reply(ur
-          ? `Tender ka khulasa:\n• Khule: **${open.length}** (${bidsOpen} bids aa chuki hain, sealed)\n• Band, evaluation baqi: **${closed.length}**\n• Award ho chuke: **${awarded.length}**\n• Publish ke intezar mein requests: **${ov.readyToPublish.length}**`
-          : `Tender summary:\n• Open: **${open.length}** (${bidsOpen} bids in, sealed)\n• Closed, to evaluate: **${closed.length}**\n• Awarded: **${awarded.length}**\n• Requests waiting to be published: **${ov.readyToPublish.length}**`,
-          [{ label: 'Open Tender Management', href: '/tenders' }]);
+          ? `Tender ka khulasa:\n• Khule: **${open.length}** (${bidsOpen} bids aa chuki hain, sealed)\n• Band, supplier approve hona baqi: **${closed.length}**\n• Approved: **${awarded.length}**`
+          : `Tender summary:\n• Open: **${open.length}** (${bidsOpen} bids in, sealed)\n• Closed, waiting for approval: **${closed.length}**\n• Approved: **${awarded.length}**`,
+          [{ label: 'Open Tenders', href: '/tenders' }]);
       }
 
       default:
         return reply(ur
-          ? 'Main tenders aur bids ke baare mein bata sakta hoon: khule tender, jaldi band hone wale, kisi tender ki bids, sab se sasti ya best bid, pending requests, aur kisi supplier ka record. Misaal: "RFQ-2026-200110 mein sabse sasti bid kis ki hai?"'
-          : 'I can tell you about tenders and bids: open tenders, ones closing soon, the bids on a tender, the cheapest or best bid, pending requests, and a supplier\'s record. For example: "Who has the lowest bid on RFQ-2026-200110?"');
+          ? 'Main tenders aur bids ke baare mein bata sakta hoon: khule tender, jaldi band hone wale, kisi tender ki bids, sab se sasti ya best bid, approval ke intezar wale tender, aur kisi supplier ka record. Misaal: "RFQ-2026-200110 mein sabse sasti bid kis ki hai?"'
+          : 'I can tell you about tenders and bids: open tenders, ones closing soon, the bids on a tender, the cheapest or best bid, tenders waiting for approval, and a supplier\'s record. For example: "Who has the lowest bid on RFQ-2026-200110?"');
     }
   }
 

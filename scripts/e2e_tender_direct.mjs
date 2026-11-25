@@ -1,0 +1,104 @@
+// E2E — the direct tender flow: procurement creates and publishes, suppliers bid,
+// procurement approves one supplier after the deadline. No PR, no HOD, no CS.
+//
+//   node scripts/e2e_tender_direct.mjs
+//
+// Each run creates two real suppliers (vendors cannot be deleted by design).
+
+import { spawnSync } from 'node:child_process';
+
+const API = process.env.API_BASE || 'http://127.0.0.1:33001';
+const CONTAINER = process.env.PG_CONTAINER || 'procurement-portal-db';
+
+let pass = 0, fail = 0;
+const check = (c, l, d = '') => { if (c) { pass++; console.log(`  PASS  ${l}`); } else { fail++; console.log(`  FAIL  ${l}\n        ${String(typeof d === 'string' ? d : JSON.stringify(d)).slice(0, 400)}`); } };
+const sql = (q) => {
+  const r = spawnSync('docker', ['exec', CONTAINER, 'psql', '-U', 'proc', '-d', 'procurementDB', '-X', '-A', '-t', '-c', q], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim();
+};
+async function api(path, { method = 'GET', token, body } = {}) {
+  const r = await fetch(API + path, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const t = await r.text(); let d; try { d = t ? JSON.parse(t) : null; } catch { d = t; }
+  return { status: r.status, data: d };
+}
+const login = async (e, p = 'demo') => (await api('/auth/login', { method: 'POST', body: { email: e, password: p } })).data?.token;
+
+const run = Date.now() % 1e7;
+const procurement = await login('procurement@pakboxes.pk');
+const requester = await login('requester@pakboxes.pk');
+
+async function supplier(tag) {
+  const email = `${tag.toLowerCase()}d${run}@example.test`;
+  const sub = await api('/onboarding/applications', { method: 'POST', body: { legalName: `${tag} Direct ${run}`, ntn: `${run}-${tag.length}${tag.charCodeAt(1)}9`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
+  const app = (await api('/vendors/applications', { token: procurement })).data.applications.find(a => a.reference === sub.data.reference);
+  const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: procurement, body: {} });
+  const pw = `${tag}Pw${run}`;
+  await api('/auth/set-password', { method: 'POST', body: { token: ap.data.passwordLink.url.split('/').pop(), password: pw } });
+  const vendorId = sql(`SELECT id FROM core.vendors WHERE legal_name = '${tag} Direct ${run}'`);
+  return { name: `${tag} Direct ${run}`, vendorId, token: await login(email, pw) };
+}
+
+const deadline = new Date(Date.now() + 2 * 86400e3).toISOString();
+const base = { title: `Laptops direct ${run}`, notes: 'Core i5, 16 GB', deadlineAt: deadline,
+  items: [{ description: 'Laptop', quantity: 5, uom: 'EA', category: 'IT_HARDWARE' }] };
+
+console.log('== create ==');
+check((await api('/tenders', { method: 'POST', token: requester, body: base })).status === 403, 'a requester cannot create a tender');
+check((await api('/tenders', { method: 'POST', token: procurement, body: { ...base, deadlineAt: new Date(Date.now() + 3600e3).toISOString() } })).status === 400, 'deadline under 24h is refused');
+check((await api('/tenders', { method: 'POST', token: procurement, body: { ...base, items: [] } })).status === 400, 'no items is refused');
+check((await api('/tenders', { method: 'POST', token: procurement, body: { ...base, items: [{ description: 'x', quantity: 1, category: 'NOPE' }] } })).status === 400, 'unknown category is refused');
+check((await api('/tenders', { method: 'POST', token: procurement, body: { ...base, budgetMin: 900, budgetMax: 100 } })).status === 400, 'min budget above max is refused');
+
+const c = await api('/tenders', { method: 'POST', token: procurement, body: base });
+check(c.status === 201 && c.data.rfqNumber, 'procurement creates a tender (no budget)', c.data);
+const id = c.data.id;
+check(sql(`SELECT state || '|' || coalesce(pr_id::text,'none') || '|' || coalesce(budget_max::text,'none') FROM proc.rfq WHERE id='${id}'`) === 'Open|none|none', 'it is live at once, with no PR and no budget');
+
+const pub = await api(`/public/tenders/${id}`);
+check(pub.status === 200 && pub.data.budgetMin === null && pub.data.budgetMax === null && pub.data.securityDeposit === null, 'public page: no budget when none was set');
+check((await api('/public/tenders')).data.tenders.some(t => t.id === id), 'listed on the public board');
+
+const A = await supplier('Alpha');
+const B = await supplier('Bravo');
+const sup = await api('/supplier/tenders', { token: A.token });
+check(sup.data.openTenders.some(t => t.rfqId === id), 'a supplier in the category sees it under open tenders');
+
+async function bid(S, price) {
+  const j = await api(`/supplier/tenders/${id}/join`, { method: 'POST', token: S.token });
+  const f = await api(`/supplier/rfq/${j.data.invitationId}`, { token: S.token });
+  return api(`/supplier/rfq/${j.data.invitationId}/quote`, { method: 'POST', token: S.token, body: { lines: [{ lineNo: f.data.lines[0].lineNo, unitPrice: price / 5 }], totalAmount: price, leadTime: '10 days', warranty: '1 yr', paymentTerms: '30 days' } });
+}
+const ba = await bid(A, 500000);
+check(ba.status < 300, 'Alpha bids', ba.data);
+const bb = await bid(B, 480000);
+check(bb.status < 300, 'Bravo bids', bb.data);
+
+console.log('\n== before the deadline ==');
+let d = await api(`/tenders/${id}`, { token: procurement });
+check(d.data.tender.direct === true && d.data.tender.sealed === true && d.data.tender.canApprove === false, 'detail: direct, sealed, cannot approve yet', d.data.tender);
+check(d.data.bids.length === 2 && d.data.bids.every(b => b.total === null), 'both bidders shown, prices hidden');
+check((await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: A.vendorId } })).status === 409, 'approve before the deadline is refused');
+
+sql(`UPDATE proc.rfq SET created_at=now()-interval '4 days', issued_at=now()-interval '4 days', initial_deadline_at=now()-interval '1 minute', deadline_at=now()-interval '1 minute' WHERE id='${id}'`);
+
+console.log('\n== after the deadline ==');
+d = await api(`/tenders/${id}`, { token: procurement });
+check(d.data.tender.canApprove === true && d.data.bids.some(b => b.total === 480000), 'prices visible, approve allowed', d.data);
+check((await api(`/tenders/${id}/approve`, { method: 'POST', token: requester, body: { vendorId: B.vendorId } })).status === 403, 'a requester cannot approve');
+const ap = await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: B.vendorId, note: 'lowest price' } });
+check(ap.status === 201 && ap.data.approvedVendor === B.name, 'procurement approves Bravo', ap.data);
+check((await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: A.vendorId } })).status === 409, 'a second approval is refused');
+check(sql(`SELECT state FROM proc.rfq WHERE id='${id}'`) === 'Awarded', 'tender is Awarded');
+check(sql(`SELECT string_agg(v.legal_name || '=' || q.state, ',' ORDER BY v.legal_name) FROM proc.quotations q JOIN core.vendors v ON v.id=q.vendor_id WHERE q.rfq_id='${id}'`) === `${A.name}=Rejected,${B.name}=Awarded`, 'Bravo Awarded, Alpha Rejected');
+d = await api(`/tenders/${id}`, { token: procurement });
+check(d.data.tender.status === 'Awarded' && d.data.tender.approvedVendor === B.name && d.data.tender.canApprove === false, 'detail shows the approved supplier');
+const ov = await api('/tenders/overview', { token: procurement });
+check(ov.data.tenders.find(t => t.id === id)?.awardedTo === B.name, 'overview shows the approved supplier');
+
+const myA = (await api('/supplier/tenders', { token: A.token })).data.myBids.find(b => b.rfqId === id);
+const myB = (await api('/supplier/tenders', { token: B.token })).data.myBids.find(b => b.rfqId === id);
+check(myB?.status === 'Won' && myA?.status === 'Not selected', 'suppliers see Won / Not selected', { myA, myB });
+check(Number(sql(`SELECT count(*) FROM audit.audit_log WHERE entity_id='${id}' AND action IN ('create','approve')`)) === 2, 'both steps are in the audit log');
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

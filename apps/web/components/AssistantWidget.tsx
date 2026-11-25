@@ -21,7 +21,7 @@ const START: Msg = {
   text: 'Hello. I can answer questions about tenders and bids. For example:\n' +
         '• "Which tenders close this week?"\n• "Who has the lowest bid on RFQ-2026-200110?"\n• "What is the best bid on the laptop tender?"',
 };
-const FIRST_SUGGESTIONS = ['Which tenders are open?', 'Which tenders close this week?', 'How many tender requests are pending?', 'Give me a summary'];
+const FIRST_SUGGESTIONS = ['Which tenders are open?', 'Which tenders close this week?', 'Which tenders are waiting for approval?', 'Give me a summary'];
 
 /** **bold** and line breaks, nothing else: the text is ours, never HTML. */
 function Rich({ text }: { text: string }) {

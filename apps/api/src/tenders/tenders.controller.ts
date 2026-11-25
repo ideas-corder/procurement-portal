@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards,
+  BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 import { SupplierGuard } from '../supplier/supplier.guard';
@@ -22,19 +22,25 @@ function sendFile(res: any, file: { stream: any; name: string; mimeType: string;
   file.stream.pipe(res);
 }
 
-/** Staff tender management: procurement's section, requesters' and HODs' requests. */
+/** Tenders for procurement: create, follow, approve one supplier. */
 @UseGuards(JwtAuthGuard)
 @Controller('tenders')
 export class TendersController {
   constructor(private readonly svc: TendersService) {}
 
-  /** GET /tenders/overview — ready-to-publish requests + every tender (procurement, CS). */
+  /** GET /tenders/overview — every tender with its bid count (procurement, CS). */
   @Get('overview')
   overview(@Req() req: any) { return this.svc.overview(u(req)); }
 
-  /** GET /tenders/requests — tender requests visible to this user (requester, HOD, …). */
-  @Get('requests')
-  requests(@Req() req: any) { return this.svc.requests(u(req)); }
+  /** POST /tenders — procurement creates a tender; it is published (live) at once. */
+  @Post()
+  create(@Body() body: any, @Req() req: any) { return this.svc.create(u(req), body); }
+
+  /** POST /tenders/:rfqId/approve — after the deadline, approve one bidder. That ends the tender. */
+  @Post(':rfqId/approve')
+  approve(@Param('rfqId', new ParseUUIDPipe()) rfqId: string, @Body() body: any, @Req() req: any) {
+    return this.svc.approve(rfqId, u(req), body);
+  }
 
   /** GET /tenders/:rfqId — one tender with its bids (prices sealed until the deadline). */
   @Get(':rfqId')

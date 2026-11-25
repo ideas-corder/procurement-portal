@@ -170,8 +170,8 @@ export const INVITABLE_VENDOR_PREDICATE = `
 export const TENDER_CATEGORY_MATCH = `
      EXISTS (SELECT 1
                FROM proc.rfq_lines rl
-               JOIN proc.pr_lines pl          ON pl.id = rl.pr_line_id
-               JOIN core.categories c         ON c.code = pl.category
+               LEFT JOIN proc.pr_lines pl     ON pl.id = rl.pr_line_id
+               JOIN core.categories c         ON c.code = COALESCE(rl.category, pl.category)
                JOIN core.vendor_categories vc ON vc.category_id = c.id AND vc.is_active
               WHERE rl.rfq_id = $2::uuid AND vc.vendor_id = v.id)`;
 

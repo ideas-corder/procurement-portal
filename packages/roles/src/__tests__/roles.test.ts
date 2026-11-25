@@ -26,10 +26,9 @@ import {
 // screen that was added to the sidebar and never registered (or registered twice,
 // which R2 covers), so it has to move when a screen is deliberately added.
 // Raising it without adding a screen would be the failure it is meant to catch.
-test('R1 the registry has all 39 registered screens', () => {
-  // 34 + the five tender screens (tender-request-new, tender-requests,
-  // tenders, supplier-tenders, open-tenders).
-  assert.equal(SCREENS.length, 39);
+test('R1 the registry has all 37 registered screens', () => {
+  // 34 + the three tender screens (tenders, supplier-tenders, open-tenders).
+  assert.equal(SCREENS.length, 37);
 });
 
 test('R2 screen ids are unique', () => {

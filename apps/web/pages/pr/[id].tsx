@@ -21,7 +21,6 @@ import Shell from '../../components/Shell';
 import { StagePill, DeptChip, pkr, pkrOrDash, fmtDate, fmtDateTime, stageLabel, stageOwner, visibleItems, seesHeldLines, revertBlockedByRfq } from '../../lib/ui';
 import { ProcurementCard, RosterCard, type Sourcing } from '../../components/sourcing/SourcingCards';
 import ReceiveQuotationModal from '../../components/sourcing/ReceiveQuotationModal';
-import PostTenderModal from '../../components/sourcing/PostTenderModal';
 import { quotationRows } from '../../components/sourcing/quoteRows';
 import { roleAllowed, canSeeScreen } from '@procurement/roles';
 // The per-line Capex/Opex control. It imports CLASSIFICATIONS itself from
@@ -467,8 +466,6 @@ export default function PrDetail() {
   const [cands, setCands] = useState<RfqCandidates | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [rfqDeadline, setRfqDeadline] = useState('');
-  // Post Tender (open tender, migration 076). Same placement rule as above.
-  const [tenderOpen, setTenderOpen] = useState(false);
 
   // Receive Quotation (prototype lightProcReceiveQuote). Declared HERE for the
   // same reason as the block above: above the `if (!pr) return null;` early
@@ -1698,17 +1695,6 @@ export default function PrDetail() {
                         Issue RFQ
                       </button>
                     )}
-                    {!hasRfq && (
-                      <button
-                        className="btn ghost sm"
-                        onClick={() => { setActErr(null); setActMsg(null); setTenderOpen(true); }}
-                        title="Open the requirement to every eligible vendor with a bidding deadline, instead of inviting chosen vendors."
-                        data-post-tender=""
-                      >
-                        <span style={{ display: 'inline-block', marginRight: 4 }}>&#9873;</span>
-                        Post Tender
-                      </button>
-                    )}
                   </>
                 )}
               </>
@@ -2374,16 +2360,6 @@ export default function PrDetail() {
             </div>
           </div>
         </div>
-      )}
-
-      {tenderOpen && pr && (
-        <PostTenderModal
-          prId={pr.id}
-          prNumber={pr.pr_number}
-          prTitle={pr.title}
-          onClose={() => setTenderOpen(false)}
-          onPosted={(m) => { setTenderOpen(false); setActMsg(m); load(); }}
-        />
       )}
 
       {rfqOpen && (

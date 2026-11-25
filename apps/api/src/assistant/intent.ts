@@ -13,7 +13,7 @@ export const INTENTS = [
   'tender_bids',     // the bids on one tender
   'cheapest_bid',    // lowest bid on one tender
   'best_value',      // best overall bid on one tender (CS scoring)
-  'pending',         // tender requests waiting for HOD / to be published
+  'pending',         // closed tenders waiting for a supplier to be approved
   'supplier',        // one supplier's tender history
   'summary',         // overall numbers
   'help',            // greetings, "what can you do", anything else
@@ -106,7 +106,7 @@ intent, one of:
 - tender_bids: the bids on one tender ("RFQ-2026-200110 ki bids", "laptop tender ki boliyan")
 - cheapest_bid: lowest price on one tender ("sabse sasti bid", "lowest bid on the chair tender")
 - best_value: best overall bid on one tender, price + delivery + warranty ("best bid kaun si hai", "who should win")
-- pending: tender requests waiting for approval or to be published ("kitni requests pending hain")
+- pending: closed tenders still waiting for a supplier to be approved ("kitne tender approval ke intezar mein hain")
 - supplier: one supplier's history ("supplier Acme ki kitni bids", "how many tenders did BoxCo win")
 - summary: overall numbers or status ("total kitne tender hain", "give me a summary", "aaj ka haal batao", "tenders ka status")
 - help: greetings or anything else

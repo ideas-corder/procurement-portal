@@ -31,8 +31,13 @@ export function TenderInfo({ t, docHref, docActions, children }: {
         </div>
 
         <div className="tp-facts" style={{ marginBottom: 14 }}>
-          <div className="tp-fact"><div className="tp-fact-l">Budget</div><div className="tp-fact-v">{budgetText(t)}</div></div>
-          <div className="tp-fact"><div className="tp-fact-l">Security deposit</div><div className="tp-fact-v">{t.securityDeposit !== null ? money(t.securityDeposit, t.currency) : 'Not required'}</div></div>
+          {/* Budget and deposit appear only when procurement set them. */}
+          {(t.budgetMin !== null || t.budgetMax !== null) && (
+            <div className="tp-fact"><div className="tp-fact-l">Budget</div><div className="tp-fact-v">{budgetText(t)}</div></div>
+          )}
+          {t.securityDeposit !== null && (
+            <div className="tp-fact"><div className="tp-fact-l">Security deposit</div><div className="tp-fact-v">{money(t.securityDeposit, t.currency)}</div></div>
+          )}
           <div className="tp-fact"><div className="tp-fact-l">Bidding closes</div><div className="tp-fact-v">{fmtDate(t.deadlineAt)}</div></div>
           <div className="tp-fact"><div className="tp-fact-l">Time left</div><div className="tp-fact-v">{t.accepting ? timeLeft(t.deadlineAt) : 'Closed'}</div></div>
         </div>
