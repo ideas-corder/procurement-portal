@@ -346,6 +346,13 @@ test('S27 warranty converts to MONTHS, not years', () => {
   assert.equal(warrantyMonths('3 yr'), 36);
 });
 
+test('S27b warranty may be given in months (tender bid date picker)', () => {
+  assert.equal(warrantyMonths('14 months'), 14);
+  assert.equal(warrantyMonths('1 month'), 1);
+  assert.equal(warrantyMonths('6 mo'), 6);
+  assert.equal(warrantyMonths('14 weeks'), null);
+});
+
 test('S28 payment terms convert to days', () => {
   assert.equal(paymentTermsDays('30 days'), 30);
   assert.equal(paymentTermsDays('60 days'), 60);

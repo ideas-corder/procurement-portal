@@ -315,8 +315,12 @@ export function leadTimeDays(label: string): number | null {
 }
 
 export function warrantyMonths(label: string): number | null {
-  const m = /^\s*(\d+)\s*(yr|year)s?\s*$/i.exec(label);
-  return m ? Number(m[1]) * 12 : null;
+  const y = /^\s*(\d+)\s*(yr|year)s?\s*$/i.exec(label);
+  if (y) return Number(y[1]) * 12;
+  // The tender bid form picks a warranty END DATE and sends whole months
+  // ("14 months"), so any length can be offered, not just 1/2/3 years.
+  const m = /^\s*(\d+)\s*(mo|month)s?\s*$/i.exec(label);
+  return m ? Number(m[1]) : null;
 }
 
 export function paymentTermsDays(label: string): number | null {

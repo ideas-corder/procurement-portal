@@ -123,6 +123,17 @@ await vp.click('[data-prepare-bid]');
 await vp.waitForSelector('[data-bid-form]', { timeout: 30000 });
 await vp.fill('[data-bid-price="1"]', '140000');
 await vp.fill('[data-bid-price="2"]', '3500');
+// Terms are dates: delivery in 12 days, warranty for 14 months, payment in 45 days.
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+const inMonths = (n) => { const d = new Date(); d.setMonth(d.getMonth() + n); return ymd(d); };
+await vp.fill('[data-bid-delivery]', inDays(12));
+await vp.fill('[data-bid-warranty]', inMonths(14));
+await vp.fill('[data-bid-payment]', inDays(45));
+check((await vp.textContent('[data-bid-form]')).includes('12 days from today') && (await vp.textContent('[data-bid-form]')).includes('14 months of warranty'), 'date pickers show the counted days and months');
+await vp.fill('[data-bid-delivery]', inDays(-1));
+check(await vp.locator('[data-bid-terms-err]').count() === 1 && await vp.isDisabled('[data-review-bid]'), 'a past delivery date blocks the bid');
+await vp.fill('[data-bid-delivery]', inDays(12));
 await vp.setInputFiles('[data-bid-file]', quote);
 await vp.waitForSelector('[data-bid-doc]', { timeout: 30000 });
 check((await vp.textContent('[data-bid-total]')).includes('287,000'), 'bid total computed');
@@ -146,7 +157,7 @@ sql(`UPDATE proc.rfq SET created_at=now()-interval '4 days', issued_at=now()-int
 await pp.reload({ waitUntil: 'networkidle' });
 await pp.waitForSelector('[data-td-stage="closed"]', { timeout: 30000 });
 bt = await pp.textContent('[data-td-bidders]');
-check(bt.includes('287,000'), 'after the deadline the price shows');
+check(bt.includes('287,000') && bt.includes('12 days') && bt.includes('14 months') && bt.includes('45 days'), 'after the deadline the price and the chosen terms show', bt.slice(0, 300));
 await pp.screenshot({ path: `${SHOTS}/d7-closed.png`, fullPage: true });
 await pp.click(`[data-td-approve="${VENDOR}"]`);
 await pp.waitForSelector('[data-td-confirm]');

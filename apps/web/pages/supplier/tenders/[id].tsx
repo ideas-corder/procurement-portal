@@ -12,7 +12,24 @@ import { api, uploadFile } from '../../../lib/api';
 import { useSession } from '../../../lib/session';
 import { TenderInfo } from '../../../components/tenders/TenderInfo';
 import { type Tender, Icon, StatusBadge, fmtDate, money, timeLeft, fileSize } from '../../../components/tenders/kit';
-import { SUPPLIER_TERM_OPTIONS, SUPPLIER_TERM_DEFAULTS } from '@procurement/workflow-engine';
+// Delivery, warranty and payment are picked as DATES. The quotation stores
+// days / months (that is what the CS scoring compares), so a date becomes
+// "N days" / "N months" counted from today.
+const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const fromToday = (days = 0, months = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setMonth(d.getMonth() + months); d.setDate(d.getDate() + days); return ymd(d); };
+const parseYmd = (s: string) => { const [y, m, d] = s.split('-').map(Number); return y && m && d ? new Date(y, m - 1, d) : null; };
+function daysFromToday(s: string): number | null {
+  const d = parseYmd(s); if (!d) return null;
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  return Math.round((d.getTime() - t.getTime()) / 86400e3);
+}
+function monthsFromToday(s: string): number | null {
+  const d = parseYmd(s); if (!d) return null;
+  const t = new Date();
+  return (d.getFullYear() - t.getFullYear()) * 12 + (d.getMonth() - t.getMonth()) - (d.getDate() < t.getDate() ? 1 : 0);
+}
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const longDate = (s: string) => parseYmd(s)?.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) ?? s;
 
 type MyBid = {
   version: number; total: number | null; submittedAt: string; state: string;
@@ -41,10 +58,15 @@ export default function SupplierTender() {
   // bid form
   const [inv, setInv] = useState<string | null>(null);
   const [lines, setLines] = useState<FormLine[] | null>(null);
-  const [terms, setTerms] = useState<{ leadTime: string; warranty: string; paymentTerms: string; remarks: string }>({
-    leadTime: SUPPLIER_TERM_DEFAULTS.leadTime, warranty: SUPPLIER_TERM_DEFAULTS.warranty,
-    paymentTerms: SUPPLIER_TERM_DEFAULTS.paymentTerms, remarks: '',
+  const [terms, setTerms] = useState<{ deliveryBy: string; warrantyUntil: string; paymentBy: string; remarks: string }>({
+    deliveryBy: fromToday(7), warrantyUntil: fromToday(0, 36), paymentBy: fromToday(60), remarks: '',
   });
+  const leadDays = daysFromToday(terms.deliveryBy);
+  const warrantyMo = monthsFromToday(terms.warrantyUntil);
+  const payDays = daysFromToday(terms.paymentBy);
+  const termsErr = leadDays === null || leadDays < 1 ? 'Choose a delivery date after today.'
+    : warrantyMo === null || warrantyMo < 1 ? 'The warranty must run at least one month.'
+    : payDays === null || payDays < 1 ? 'Choose a payment date after today.' : null;
   const [doc, setDoc] = useState<{ id: string; name: string; size: number | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
@@ -117,7 +139,8 @@ export default function SupplierTender() {
       await api.post(`/supplier/rfq/${inv}/quote`, {
         lines: lines.map(l => ({ lineNo: l.lineNo, unitPrice: l.unitPrice })),
         totalAmount: total,
-        leadTime: terms.leadTime, warranty: terms.warranty, paymentTerms: terms.paymentTerms,
+        leadTime: plural(leadDays as number, 'day'), warranty: plural(warrantyMo as number, 'month'),
+        paymentTerms: plural(payDays as number, 'day'),
         remarks: terms.remarks || undefined,
         ...(doc ? { attachmentId: doc.id } : {}),
       });
@@ -218,22 +241,23 @@ export default function SupplierTender() {
                       <div className="tp-fact-v" data-bid-total="">{total === null ? 'Enter every unit price' : money(total, t.currency)}</div>
                     </div>
                     <div className="field-row">
-                      <label className="field"><span className="lbl">Delivery</span>
-                        <select value={terms.leadTime} onChange={e => setTerms({ ...terms, leadTime: e.target.value })}>
-                          {SUPPLIER_TERM_OPTIONS.leadTime.map(x => <option key={x}>{x}</option>)}
-                        </select>
+                      <label className="field"><span className="lbl">Delivery by</span>
+                        <input type="date" value={terms.deliveryBy} min={fromToday(1)} data-bid-delivery=""
+                               onChange={e => setTerms({ ...terms, deliveryBy: e.target.value })} />
+                        <span className="text-sm text-mute">{leadDays !== null && leadDays >= 1 ? `${plural(leadDays, 'day')} from today` : 'Pick a date after today'}</span>
                       </label>
-                      <label className="field"><span className="lbl">Warranty</span>
-                        <select value={terms.warranty} onChange={e => setTerms({ ...terms, warranty: e.target.value })}>
-                          {SUPPLIER_TERM_OPTIONS.warranty.map(x => <option key={x}>{x}</option>)}
-                        </select>
+                      <label className="field"><span className="lbl">Warranty until</span>
+                        <input type="date" value={terms.warrantyUntil} min={fromToday(0, 1)} data-bid-warranty=""
+                               onChange={e => setTerms({ ...terms, warrantyUntil: e.target.value })} />
+                        <span className="text-sm text-mute">{warrantyMo !== null && warrantyMo >= 1 ? `${plural(warrantyMo, 'month')} of warranty` : 'At least one month'}</span>
                       </label>
                     </div>
-                    <label className="field"><span className="lbl">Payment terms</span>
-                      <select value={terms.paymentTerms} onChange={e => setTerms({ ...terms, paymentTerms: e.target.value })}>
-                        {SUPPLIER_TERM_OPTIONS.paymentTerms.map(x => <option key={x}>{x}</option>)}
-                      </select>
+                    <label className="field"><span className="lbl">Payment due by</span>
+                      <input type="date" value={terms.paymentBy} min={fromToday(1)} data-bid-payment=""
+                             onChange={e => setTerms({ ...terms, paymentBy: e.target.value })} />
+                      <span className="text-sm text-mute">{payDays !== null && payDays >= 1 ? `${plural(payDays, 'day')} payment terms` : 'Pick a date after today'}</span>
                     </label>
+                    {termsErr && <div className="text-sm" style={{ color: 'var(--danger)', marginBottom: 8 }} data-bid-terms-err="">{termsErr}</div>}
                     <label className="field"><span className="lbl">Remarks (optional)</span>
                       <textarea rows={2} maxLength={2000} value={terms.remarks} onChange={e => setTerms({ ...terms, remarks: e.target.value })} />
                     </label>
@@ -255,7 +279,7 @@ export default function SupplierTender() {
                     )}
 
                     <button className="btn primary" style={{ width: '100%', justifyContent: 'center', marginTop: 10 }}
-                            disabled={total === null || busy !== null} onClick={() => setConfirming(true)} data-review-bid="">
+                            disabled={total === null || termsErr !== null || busy !== null} onClick={() => setConfirming(true)} data-review-bid="">
                       Review bid
                     </button>
                   </div>
@@ -289,7 +313,7 @@ export default function SupplierTender() {
               <div className="tp-fact-l">Total</div><div className="tp-fact-v">{money(total, t.currency)}</div>
             </div>
             <div className="text-sm" style={{ marginBottom: 12 }}>
-              {terms.leadTime} delivery · {terms.warranty} warranty · {terms.paymentTerms}{doc ? ` · document: ${doc.name}` : ' · no document attached'}
+              Delivery by <b>{longDate(terms.deliveryBy)}</b> ({plural(leadDays ?? 0, 'day')}) · warranty until <b>{longDate(terms.warrantyUntil)}</b> ({plural(warrantyMo ?? 0, 'month')}) · payment by <b>{longDate(terms.paymentBy)}</b> ({plural(payDays ?? 0, 'day')}){doc ? ` · document: ${doc.name}` : ' · no document attached'}
             </div>
             <div className="alert warn"><div><b>This bid is final.</b> Once submitted it cannot be changed or withdrawn.</div></div>
             <div className="btn-row">
