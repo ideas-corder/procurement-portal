@@ -526,8 +526,12 @@ export class TendersService {
   }
 }
 
-/** What the public pages may see: everything published, nothing internal. */
+/**
+ * What the public pages may see: everything published, nothing internal.
+ * The requesting department is internal (audit B7: this used to take it out
+ * and put it straight back); no public page shows it.
+ */
 function PUBLIC(t: ReturnType<typeof shapeTender>) {
-  const { department, ...rest } = t;
-  return { ...rest, department: department ?? null };
+  const { department: _internal, ...rest } = t;
+  return rest;
 }
