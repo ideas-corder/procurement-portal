@@ -51,7 +51,8 @@ type ZipEntry = { name: string; data: Buffer };
  * shrink. A stored entry is still a valid ZIP entry, so the package opens
  * everywhere; what changes is only the file size.
  */
-function zip(entries: ZipEntry[]): Buffer {
+/** Exported for tests (xlsx.limits.test.ts builds hostile packages with it). */
+export function zip(entries: ZipEntry[]): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -114,8 +115,29 @@ function zip(entries: ZipEntry[]): Buffer {
   return Buffer.concat([...locals, centralBuf, end]);
 }
 
-/** Read every entry of a ZIP. Raises if the file is not a ZIP at all. */
-function unzip(buf: Buffer): Map<string, Buffer> {
+/**
+ * Limits for reading an uploaded workbook (audit A7: zip bomb).
+ *
+ * The upload itself is capped at 8 MiB, but deflate compresses repetitive data
+ * about 1000:1, so 8 MiB could inflate to gigabytes and take the whole API down
+ * with it. A real quotation sheet is kilobytes, so these are generous.
+ */
+export const XLSX_LIMITS = { maxPartBytes: 20 * 1024 * 1024, maxTotalBytes: 40 * 1024 * 1024, maxEntries: 5000 };
+
+/** Raised for a workbook too large to read; callers turn it into a 400. */
+export class XlsxTooLargeError extends Error {
+  constructor() { super('the spreadsheet is too large to read'); this.name = 'XlsxTooLargeError'; }
+}
+
+/**
+ * Read the entries of a ZIP. Raises if the file is not a ZIP at all.
+ *
+ * Only the entries named in `wanted` are inflated (all when omitted); the rest
+ * are skipped unread. Each entry's declared size is checked before inflating,
+ * and inflating itself is capped, because the declared size is written by
+ * whoever made the file and can lie.
+ */
+export function unzip(buf: Buffer, wanted?: ReadonlySet<string>, limits = XLSX_LIMITS): Map<string, Buffer> {
   // Locate the End Of Central Directory record by scanning backwards, because the
   // comment field is variable-length and its size is the only thing that tells
   // you where the record starts.
@@ -126,26 +148,49 @@ function unzip(buf: Buffer): Map<string, Buffer> {
   if (eocd < 0) throw new Error('not a ZIP archive — the uploaded file is not a valid .xlsx');
 
   const count = buf.readUInt16LE(eocd + 10);
+  if (count > limits.maxEntries) throw new XlsxTooLargeError();
   let p = buf.readUInt32LE(eocd + 16);
   const out = new Map<string, Buffer>();
+  let total = 0;
 
   for (let i = 0; i < count; i++) {
     if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error('corrupt ZIP central directory');
     const method = buf.readUInt16LE(p + 10);
     const compSize = buf.readUInt32LE(p + 20);
+    const declaredSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const localOff = buf.readUInt32LE(p + 42);
     const name = buf.slice(p + 46, p + 46 + nameLen).toString('utf8');
+    p += 46 + nameLen + extraLen + commentLen;
+
+    if (wanted && !wanted.has(name)) continue;
+    if (declaredSize > limits.maxPartBytes) throw new XlsxTooLargeError();
 
     const lNameLen = buf.readUInt16LE(localOff + 26);
     const lExtraLen = buf.readUInt16LE(localOff + 28);
     const dataStart = localOff + 30 + lNameLen + lExtraLen;
     const raw = buf.slice(dataStart, dataStart + compSize);
-    out.set(name, method === 0 ? raw : inflateRawSync(raw));
 
-    p += 46 + nameLen + extraLen + commentLen;
+    let data: Buffer;
+    if (method === 0) {
+      data = raw;
+    } else if (method === 8) {
+      try {
+        data = inflateRawSync(raw, { maxOutputLength: limits.maxPartBytes });
+      } catch (e: any) {
+        // Node raises RangeError (ERR_BUFFER_TOO_LARGE) when the cap is hit.
+        if (e instanceof RangeError || e?.code === 'ERR_BUFFER_TOO_LARGE') throw new XlsxTooLargeError();
+        throw e;
+      }
+    } else {
+      throw new Error(`unsupported ZIP compression method ${method}`);
+    }
+    if (data.length > limits.maxPartBytes) throw new XlsxTooLargeError();
+    total += data.length;
+    if (total > limits.maxTotalBytes) throw new XlsxTooLargeError();
+    out.set(name, data);
   }
   return out;
 }
@@ -238,7 +283,8 @@ export function buildXlsx(sheet: Sheet): Buffer {
  * value, which is what a vendor's filled-in number actually is.
  */
 export function readXlsx(buf: Buffer): Sheet {
-  const parts = unzip(buf);
+  // Only these two parts are ever read; nothing else in the package is inflated.
+  const parts = unzip(buf, new Set(['xl/sharedStrings.xml', 'xl/worksheets/sheet1.xml']));
 
   const shared: string[] = [];
   const sst = parts.get('xl/sharedStrings.xml');
