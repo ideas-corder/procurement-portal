@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { NulGuardInterceptor } from './nul-guard.interceptor';
 import { errorResponse } from './http-error';
@@ -44,7 +45,15 @@ async function bootstrap() {
   const allowed = (process.env.API_CORS_ORIGINS || defaultOrigins.join(','))
     .split(',').map(s => s.trim()).filter(Boolean);
 
-  const app = await NestFactory.create(AppModule, { cors: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { cors: false });
+  // Behind a reverse proxy (Caddy/nginx), req.ip is the proxy unless express
+  // is told to trust it; the sign-in limits (auth.controller) count per req.ip,
+  // so without this every visitor would share one count. Set TRUST_PROXY to
+  // the proxy hop count (e.g. 1) or address. Unset: req.ip is the socket peer.
+  if (process.env.TRUST_PROXY) {
+    const v = process.env.TRUST_PROXY;
+    app.set('trust proxy', /^\d+$/.test(v) ? Number(v) : v);
+  }
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   // A NUL character is never valid input; refuse it before any service runs.
   app.useGlobalInterceptors(new NulGuardInterceptor());
