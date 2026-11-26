@@ -10,6 +10,8 @@ import { roleAllowed } from '@procurement/roles';
 import { PdfBuilder } from './pdf';
 import { duplicateVersionTo409 } from './quotation.service';
 import { assertPrVisible } from './pr-visibility';
+import { planNegotiation } from './negotiation';
+import { RFQ_SOURCING_STAGES } from './rfq.service';
 
 /**
  * WAVE 5 TRACK F — comparative statement, split awards, phone negotiation, PDF.
@@ -582,16 +584,67 @@ export class AwardService {
     }
     const ctx = { role: args.role, userId: args.userId, costCenterIds: args.costCenterIds };
 
-    // What the vendor's LIVE version said, so the trail records a before AND an
-    // after rather than only the new number.
-    const before = await this.db.query<any>(
-      `SELECT q.id, q.version, ql.rfq_line_no, ql.unit_price
-         FROM proc.quotations q
-         LEFT JOIN proc.quotation_lines ql ON ql.quotation_id = q.id
-        WHERE q.rfq_id = $1::uuid AND q.vendor_id = $2::uuid AND q.state = 'Submitted'
-        ORDER BY q.version DESC`,
+    // ── GATES (audit B3), all before anything is written ──────────────────
+    // Seen live: this endpoint rewrote a supplier's bid on a SEALED tender before
+    // its deadline, and could create a bid for a vendor that never quoted.
+    const head = await this.db.query<any>(
+      `SELECT rf.rfq_number, rf.state, rf.sourcing_mode, rf.pr_id, pr.status AS pr_status, pr.pr_number
+         FROM proc.rfq rf
+         LEFT JOIN proc.purchase_requisitions pr ON pr.id = rf.pr_id
+        WHERE rf.id = $1::uuid`,
+      [args.rfqId], { ...ctx, bypassRls: true },
+    );
+    if (head.rows.length === 0) throw new NotFoundException('RFQ not found');
+    const h = head.rows[0];
+    if (h.sourcing_mode === 'open_tender') {
+      throw new BadRequestException(
+        `${h.rfq_number} is an open tender: bids are sealed and final, and no rate can be negotiated into one. ` +
+        'After the deadline, approve one of the bids as submitted.',
+      );
+    }
+    if (h.state !== 'Open') throw new BadRequestException(`${h.rfq_number} is ${h.state}; its quotations can no longer change.`);
+    // The database itself refuses a new quotation version outside this stage
+    // (trigger fn_quotes_frozen_outside_procurement); say so plainly instead
+    // of failing on the trigger.
+    if (!RFQ_SOURCING_STAGES.includes(h.pr_status)) {
+      throw new BadRequestException(
+        `${h.pr_number ?? 'This request'} is at ${h.pr_status}; quotations are closed once it leaves procurement.`,
+      );
+    }
+    await assertPrVisible(this.db, h.pr_id, { userId: args.userId, role: args.role, costCenterIds: args.costCenterIds });
+
+    // The vendor's live offer: a negotiation revises it, it cannot create a bidder.
+    const liveQ = await this.db.query<any>(
+      `SELECT id, version, total_amount FROM proc.quotations
+        WHERE rfq_id = $1::uuid AND vendor_id = $2::uuid AND state = 'Submitted'
+        ORDER BY version DESC LIMIT 1`,
       [args.rfqId, args.vendorId], ctx,
     );
+    if (liveQ.rows.length === 0) {
+      throw new BadRequestException('This vendor has no live quotation on this RFQ, so there is nothing to negotiate.');
+    }
+    const liveQuote = liveQ.rows[0];
+    const liveLines = await this.db.query<any>(
+      `SELECT rfq_line_no, unit_price, total_price, line_total, declined, warranty_months, remarks,
+              gross_amount, discount_percent, discount_amount, net_amount, tax_percent, tax_amount
+         FROM proc.quotation_lines WHERE quotation_id = $1::uuid ORDER BY rfq_line_no`,
+      [liveQuote.id], ctx,
+    );
+    const rfqLines = await this.db.query<any>(
+      `SELECT line_no, quantity FROM proc.rfq_lines WHERE rfq_id = $1::uuid`, [args.rfqId], ctx,
+    );
+    const asBool = (v: unknown) => v === true || v === 't';
+    const plan = planNegotiation(
+      rfqLines.rows.map((l: any) => ({ line_no: Number(l.line_no), quantity: Number(l.quantity) })),
+      liveLines.rows.map((l: any) => ({
+        rfq_line_no: Number(l.rfq_line_no), unit_price: Number(l.unit_price),
+        total_price: l.total_price === null ? null : Number(l.total_price),
+        line_total: l.line_total === null ? null : Number(l.line_total), declined: asBool(l.declined),
+      })),
+      Number(liveQuote.total_amount),
+      args.lines,
+    );
+    const liveByLine = new Map(liveLines.rows.map((l: any) => [Number(l.rfq_line_no), l]));
 
     // Numbered after the vendor's HIGHEST version in any state, not after the
     // live one: (rfq, vendor, version) is unique (migration 081), and a vendor
@@ -602,7 +655,7 @@ export class AwardService {
       [args.rfqId, args.vendorId], ctx,
     );
     const round = Number(maxV.rows[0]?.v ?? 0) + 1;
-    const total = args.lines.reduce((a, l) => a + Number(l.unitPrice), 0);
+    const total = plan.total;
 
     const q = await this.db.query<any>(
       `INSERT INTO proc.quotations
@@ -645,7 +698,46 @@ export class AwardService {
     if (q.rows.length === 0) throw new NotFoundException('RFQ not found');
     const quotationId = q.rows[0].id;
 
-    // The previous live version is retired in the same breath, so the CS never
+    // Every line goes into the new version: a negotiated one at the agreed rate
+    // (x quantity), the rest copied as they were. The old version is retired
+    // only once all lines are written; if one fails, the half-written version
+    // is removed and the vendor keeps the offer they had (DbService runs each
+    // statement on its own, so this is the rollback).
+    try {
+      for (const l of plan.lines) {
+        const was: any = liveByLine.get(l.lineNo);
+        if (l.negotiated || !was) {
+          await this.db.query(
+            `INSERT INTO proc.quotation_lines
+               (quotation_id, rfq_id, rfq_line_no, unit_price, total_price, line_total, declined, warranty_months, remarks)
+             VALUES ($1::uuid, $2::uuid, $3::int, $4::numeric, $5::numeric, $5::numeric, false, $6::int, $7::text)`,
+            [quotationId, args.rfqId, l.lineNo, l.unitPrice, l.lineTotal, was?.warranty_months ?? null, why],
+            ctx,
+          );
+        } else {
+          await this.db.query(
+            `INSERT INTO proc.quotation_lines
+               (quotation_id, rfq_id, rfq_line_no, unit_price, total_price, declined, remarks, gross_amount,
+                discount_percent, discount_amount, net_amount, tax_percent, tax_amount, line_total, warranty_months)
+             SELECT $1::uuid, rfq_id, rfq_line_no, unit_price, total_price, declined, remarks, gross_amount,
+                    discount_percent, discount_amount, net_amount, tax_percent, tax_amount, line_total, warranty_months
+               FROM proc.quotation_lines WHERE quotation_id = $2::uuid AND rfq_line_no = $3::int`,
+            [quotationId, liveQuote.id, l.lineNo],
+            ctx,
+          );
+        }
+      }
+    } catch (e) {
+      try {
+        await this.db.query(`DELETE FROM proc.quotation_lines WHERE quotation_id = $1::uuid`, [quotationId], ctx);
+        await this.db.query(`DELETE FROM proc.quotations WHERE id = $1::uuid`, [quotationId], ctx);
+      } catch (cleanup: any) {
+        this.log.error(`negotiate: could not remove half-written V${round} ${quotationId}: ${cleanup?.message}`);
+      }
+      throw e;
+    }
+
+    // Now, and only now, the previous live version is retired, so the CS never
     // shows two live prices for one vendor.
     await this.db.query(
       `UPDATE proc.quotations SET state = 'Superseded'
@@ -653,20 +745,12 @@ export class AwardService {
       [args.rfqId, args.vendorId, quotationId], ctx,
     );
 
-    for (const l of args.lines) {
-      await this.db.query(
-        `INSERT INTO proc.quotation_lines (quotation_id, rfq_id, rfq_line_no, unit_price, total_price, remarks)
-         VALUES ($1::uuid, $2::uuid, $3::int, $4::numeric, $5::numeric, $6::text)`,
-        [quotationId, args.rfqId, Number(l.lineNo), Number(l.unitPrice), Number(l.unitPrice), why],
-        ctx,
-      );
-    }
-
-    const rateBefore = Object.fromEntries(
-      before.rows.filter((b: any) => b.rfq_line_no !== null)
-        .map((b: any) => [b.rfq_line_no, String(b.unit_price)]),
-    );
-    const rateAfter = Object.fromEntries(args.lines.map((l) => [l.lineNo, String(l.unitPrice)]));
+    // The trail records only what was negotiated: the rate before and after.
+    const negotiated = plan.lines.filter(l => l.negotiated);
+    const rateBefore = Object.fromEntries(negotiated
+      .filter(l => liveByLine.has(l.lineNo))
+      .map(l => [l.lineNo, String((liveByLine.get(l.lineNo) as any).unit_price)]));
+    const rateAfter = Object.fromEntries(negotiated.map(l => [l.lineNo, String(l.unitPrice)]));
 
     const nl = await this.db.query<any>(
       `INSERT INTO negotiation_log
