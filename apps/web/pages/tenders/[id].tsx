@@ -97,7 +97,7 @@ export default function TenderDetail() {
             </div>
           ) : t.accepting ? (
             <div className="alert info" data-td-stage="open">
-              Live and open for bids. Bidding closes {fmtDate(t.deadlineAt)} ({timeLeft(t.deadlineAt)}). Prices stay sealed until then.
+              Live and open for bids. Bidding closes {fmtDate(t.deadlineAt)} ({timeLeft(t.deadlineAt)}). Bidder names and prices stay sealed until then.
             </div>
           ) : t.direct ? (
             <div className="alert warning" data-td-stage="closed">
@@ -140,7 +140,7 @@ export default function TenderDetail() {
           <div className="card" style={{ marginTop: 16 }} data-td-bidders="">
             <div className="card-h">
               <h3>Bidders</h3>
-              {t.sealed && <span className="pill info">Prices sealed until {fmtDate(t.deadlineAt)}</span>}
+              {t.sealed && <span className="pill info">Names and prices sealed until {fmtDate(t.deadlineAt)}</span>}
             </div>
             <div className="card-b" style={{ padding: 0 }}>
               {bidders.length === 0 ? (

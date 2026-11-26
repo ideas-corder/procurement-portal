@@ -213,7 +213,7 @@ export class TendersService {
         canApprove: !row.pr_id && !row.awarded_vendor_id && !sealed && row.state !== 'Cancelled',
       },
       // Sealed until the deadline: who has bid is visible, prices are not.
-      bids: sealed ? maskBids(shaped) : shaped,
+      bids: sealed ? maskBids(shaped, rfqId) : shaped,
       cs: cs.rows[0] ? { id: cs.rows[0].id, csNumber: cs.rows[0].cs_number, state: cs.rows[0].state } : null,
     };
   }

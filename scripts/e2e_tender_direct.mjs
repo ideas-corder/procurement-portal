@@ -76,7 +76,11 @@ check(bb.status < 300, 'Bravo bids', bb.data);
 console.log('\n== before the deadline ==');
 let d = await api(`/tenders/${id}`, { token: procurement });
 check(d.data.tender.direct === true && d.data.tender.sealed === true && d.data.tender.canApprove === false, 'detail: direct, sealed, cannot approve yet', d.data.tender);
-check(d.data.bids.length === 2 && d.data.bids.every(b => b.total === null), 'both bidders shown, prices hidden');
+check(d.data.bids.length === 2 && d.data.bids.every(b => b.total === null), 'both bidders counted, prices hidden');
+// Audit B6: who bid stays hidden too, until the deadline.
+const sealedText = JSON.stringify(d.data.bids);
+check(![A.name, B.name, A.vendorId, B.vendorId].some(x => sealedText.includes(x)) && d.data.bids.every(b => /^Bidder [0-9A-F]{4}$/.test(b.vendorName) && b.vendorCode === null && b.submittedAt === null),
+  'bidder names, codes, ids and times hidden while sealed', d.data.bids);
 check((await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: A.vendorId } })).status === 409, 'approve before the deadline is refused');
 
 sql(`UPDATE proc.rfq SET created_at=now()-interval '4 days', issued_at=now()-interval '4 days', initial_deadline_at=now()-interval '1 minute', deadline_at=now()-interval '1 minute' WHERE id='${id}'`);
@@ -84,6 +88,7 @@ sql(`UPDATE proc.rfq SET created_at=now()-interval '4 days', issued_at=now()-int
 console.log('\n== after the deadline ==');
 d = await api(`/tenders/${id}`, { token: procurement });
 check(d.data.tender.canApprove === true && d.data.bids.some(b => b.total === 480000), 'prices visible, approve allowed', d.data);
+check([A.name, B.name].every(n => d.data.bids.some(b => b.vendorName === n)), 'bidder names visible after the deadline', d.data.bids);
 check((await api(`/tenders/${id}/approve`, { method: 'POST', token: requester, body: { vendorId: B.vendorId } })).status === 403, 'a requester cannot approve');
 const ap = await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: B.vendorId, note: 'lowest price' } });
 check(ap.status === 201 && ap.data.approvedVendor === B.name, 'procurement approves Bravo', ap.data);

@@ -697,9 +697,9 @@ export class RfqService {
       },
       // `_lightRosterCard` header: "<n> vendors on this RFQ" + the prominent
       // "RFQ issued: <ts>" pill.
-      roster: isSealed(rfq) ? maskBids(roster) : roster,
+      roster: isSealed(rfq) ? maskBids(roster, rfq.id) : roster,
       // rfq-detail's "Vendors & quotes" bid rows, and the locked winner.
-      bids: isSealed(rfq) ? maskBids(live) : live,
+      bids: isSealed(rfq) ? maskBids(live, rfq.id) : live,
       winner,
       roster_tally: {
         received: recv,
@@ -1598,7 +1598,7 @@ export class RfqService {
     // Sealed tender: buildDetail() already masked the roster; the live quotes
     // are masked here the same way.
     const quotesRaw = await this.liveQuotes(rfqId, ctx);
-    const quotes = detail.rfq.sealed ? maskBids(quotesRaw) : quotesRaw;
+    const quotes = detail.rfq.sealed ? maskBids(quotesRaw, rfqId) : quotesRaw;
     const winner = await this.lockedWinner(prId, ctx);
     // W5-G: a split lock has no `vendor_id`, so `findIndex` would match nothing
     // and `selectedQuoteIndex` stays -1, leaving the card on its "select

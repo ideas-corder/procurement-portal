@@ -1084,7 +1084,7 @@ export class QuotationService {
         sealed,
         sealed_note: sealed ? sealedNote(rf.deadline_at) : null,
       },
-      vendors: sealed ? maskBids(vendors) : vendors,
+      vendors: sealed ? maskBids(vendors, rf.id) : vendors,
       // What the vendors were actually asked to price, in the RFQ's own words.
       lines: rfqLines.rows.map((l: any) => ({
         line_no: Number(l.line_no),

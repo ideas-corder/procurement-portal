@@ -3,6 +3,7 @@ import { roleAllowed } from '@procurement/roles';
 import { DbService } from '../db/db.service';
 import { TendersService } from '../tenders/tenders.service';
 import { scoreCs } from '../sourcing/cs.scoring';
+import { SEALED_RFQ_SQL } from '../sourcing/tender.seal';
 import { chatJson, modelStatus } from './llm';
 import {
   type Lang, type Parsed, detectLanguage, isStatusQuestion, mergeParsed, PARSE_SCHEMA, PARSE_SYSTEM, rulesParse,
@@ -204,16 +205,27 @@ export class AssistantService {
         const name = parsed.supplier;
         if (!name) return reply(ur ? 'Kis supplier ka? Naam ya vendor code likhein.' : 'Which supplier? Type its name or vendor code.');
         const r = await this.db.query<any>(
+          // Only tenders whose bids are open (deadline passed / closed) count:
+          // counting a still-sealed tender would let "how many bids has X
+          // placed?", asked before and after, reveal who bid (audit B6). The
+          // filter is inside the join so a supplier whose only bids are sealed
+          // still appears, with 0, rather than vanishing (which would tell too).
           `SELECT v.vendor_code, v.legal_name,
-                  count(DISTINCT q.rfq_id)::int AS bids,
-                  count(DISTINCT q.rfq_id) FILTER (WHERE q.state = 'Awarded'
+                  count(DISTINCT b.rfq_id)::int AS bids,
+                  count(DISTINCT b.rfq_id) FILTER (WHERE b.state = 'Awarded'
                      OR EXISTS (SELECT 1 FROM proc.comparative_statements cs
                                   JOIN proc.cs_line_awards a ON a.cs_id = cs.id AND a.superseded_at IS NULL
-                                 WHERE cs.pr_id = rf.pr_id AND a.vendor_id = v.id))::int AS won
+                                 WHERE cs.pr_id = b.pr_id AND a.vendor_id = v.id))::int AS won
              FROM core.vendors v
-             LEFT JOIN proc.quotations q ON q.vendor_id = v.id AND q.state IN ('Submitted','Awarded','Rejected')
-             LEFT JOIN proc.rfq rf ON rf.id = q.rfq_id AND rf.sourcing_mode = 'open_tender'
-            WHERE (v.legal_name ILIKE $1 OR v.vendor_code ILIKE $2) AND (q.id IS NULL OR rf.id IS NOT NULL)
+             LEFT JOIN (
+               SELECT q.rfq_id, q.vendor_id, q.state, rf.pr_id
+                 FROM proc.quotations q
+                 JOIN proc.rfq rf ON rf.id = q.rfq_id
+                WHERE rf.sourcing_mode = 'open_tender'
+                  AND q.state IN ('Submitted','Awarded','Rejected')
+                  AND NOT ${SEALED_RFQ_SQL}
+             ) b ON b.vendor_id = v.id
+            WHERE (v.legal_name ILIKE $1 OR v.vendor_code ILIKE $2)
             GROUP BY v.vendor_code, v.legal_name
             -- An exact name or code first, then the busiest matches.
             ORDER BY (lower(v.legal_name) = lower($3) OR lower(v.vendor_code) = lower($3)) DESC, bids DESC

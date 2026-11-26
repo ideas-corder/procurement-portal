@@ -149,7 +149,8 @@ console.log('\n== procurement: bidders, then approve ==');
 await pp.goto(`${WEB}/tenders/${rfqId}`, { waitUntil: 'networkidle' });
 await pp.waitForSelector('[data-td-bidders]');
 let bt = await pp.textContent('[data-td-bidders]');
-check(bt.includes(VENDOR) && bt.includes('Sealed') && !bt.includes('287,000'), 'bidder visible, price sealed');
+// Audit B6: before the deadline the bidder is a stand-in ("Bidder 7F3A"), not a name.
+check(!bt.includes(VENDOR) && /Bidder [0-9A-F]{4}/.test(bt) && bt.includes('Sealed') && !bt.includes('287,000'), 'bidder counted under a stand-in name, name and price sealed');
 check(await pp.locator('[data-td-approve]').count() === 0, 'no Approve button before the deadline');
 await pp.screenshot({ path: `${SHOTS}/d6-sealed.png`, fullPage: true });
 
