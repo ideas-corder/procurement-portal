@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { DbService } from '../db/db.service';
 import { roleAllowed } from '@procurement/roles';
 import { PdfBuilder } from './pdf';
+import { duplicateVersionTo409 } from './quotation.service';
 
 /**
  * WAVE 5 TRACK F — comparative statement, split awards, phone negotiation, PDF.
@@ -587,7 +588,15 @@ export class AwardService {
       [args.rfqId, args.vendorId], ctx,
     );
 
-    const round = Number(before.rows[0]?.version ?? 0) + 1;
+    // Numbered after the vendor's HIGHEST version in any state, not after the
+    // live one: (rfq, vendor, version) is unique (migration 081), and a vendor
+    // whose last quote was withdrawn has no live row but does have versions.
+    const maxV = await this.db.query<any>(
+      `SELECT coalesce(max(version), 0) AS v FROM proc.quotations
+        WHERE rfq_id = $1::uuid AND vendor_id = $2::uuid`,
+      [args.rfqId, args.vendorId], ctx,
+    );
+    const round = Number(maxV.rows[0]?.v ?? 0) + 1;
     const total = args.lines.reduce((a, l) => a + Number(l.unitPrice), 0);
 
     const q = await this.db.query<any>(
@@ -627,7 +636,7 @@ export class AwardService {
         args.leadTimeDays ?? null, args.warrantyMonths ?? null, args.paymentTerms ?? null, why,
       ],
       ctx,
-    );
+    ).catch(duplicateVersionTo409);
     if (q.rows.length === 0) throw new NotFoundException('RFQ not found');
     const quotationId = q.rows[0].id;
 

@@ -9,6 +9,20 @@ import { RFQ_SOURCING_STAGES } from './rfq.service';
 type Ctx = SessionContext;
 
 /**
+ * Two writes for the same vendor and RFQ arrived together and both took the
+ * same version number; uq_quotations_rfq_vendor_version (migration 081) let
+ * the first win. The second is told plainly instead of getting a 500. The
+ * callers' restore-on-failure puts back any prior version they had retired.
+ * Exported for tests.
+ */
+export function duplicateVersionTo409(e: unknown): never {
+  if (/uq_quotations_rfq_vendor_version/.test(String((e as any)?.message ?? ''))) {
+    throw new ConflictException('This bid was just submitted from another request. Reload the page to see it.');
+  }
+  throw e;
+}
+
+/**
  * A Postgres int array as a number[], whichever shape the driver hands back.
  *
  * `array_agg` over an `integer` column normally arrives already parsed, but a
@@ -1425,7 +1439,7 @@ export class QuotationService {
         body.validUntil ?? null,
         basis,
       ],
-    );
+    ).catch(duplicateVersionTo409);
     const q = ins.rows[0];
 
     // COMPENSATING DELETE. DbService.withTransaction wraps EVERY statement in
