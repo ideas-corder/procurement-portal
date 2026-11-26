@@ -5,6 +5,7 @@ import { DbService, type SessionContext } from '../db/db.service';
 import { pgIntArray } from '../db/pg-array';
 import { roleAllowed } from '@procurement/roles';
 import { RFQ_SOURCING_STAGES } from './rfq.service';
+import { assertPrVisible } from './pr-visibility';
 
 type Ctx = SessionContext;
 
@@ -865,6 +866,12 @@ export class QuotationService {
    * can never disagree with the rows it points at.
    */
   async forPr(prId: string, userId: string, role: string, costCenterIds: string[]) {
+    // Every version of every vendor's price. Read only by the Receive
+    // Quotation modal, i.e. procurement (audit B1: it had no check at all).
+    if (!roleAllowed(role, 'procurement,cs')) {
+      throw new ForbiddenException('Only Procurement or the Committee Secretary may read the quotations.');
+    }
+    await assertPrVisible(this.db, prId, { userId, role, costCenterIds });
     const rfq = await this.db.query<any>(
       `SELECT rf.id, rf.rfq_number, rf.state, rf.currency, rf.sourcing_mode, rf.deadline_at
          FROM proc.rfq rf

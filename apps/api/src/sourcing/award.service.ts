@@ -9,6 +9,7 @@ import { DbService } from '../db/db.service';
 import { roleAllowed } from '@procurement/roles';
 import { PdfBuilder } from './pdf';
 import { duplicateVersionTo409 } from './quotation.service';
+import { assertPrVisible } from './pr-visibility';
 
 /**
  * WAVE 5 TRACK F — comparative statement, split awards, phone negotiation, PDF.
@@ -246,6 +247,10 @@ export class AwardService {
     );
     if (cs.rows.length === 0) throw new NotFoundException('comparative statement not found');
     const head = cs.rows[0];
+    // GET /cs/:id/matrix always passes the reader (award.controller); only
+    // someone who may see the PR may read its prices (audit B1). The one
+    // internal caller without a userId is compilePdf, gated by assertCanAward.
+    if (userId) await assertPrVisible(this.db, head.pr_id, { userId, role });
 
     // ── BLIND REVIEW (migration 065) ──────────────────────────────────────
     //
@@ -702,7 +707,13 @@ export class AwardService {
   }
 
   /** GET /rfq/:id/negotiations — the offline history for one RFQ. */
-  async negotiations(rfqId: string, role: string) {
+  async negotiations(rfqId: string, role: string, userId: string) {
+    // Before/after rates of every offline agreement: the award matrix reads it,
+    // so procurement and CS only, and only on a PR they may see (audit B1).
+    this.assertCanAward(role);
+    const rf = await this.db.query<any>(`SELECT pr_id FROM proc.rfq WHERE id = $1::uuid`, [rfqId], { role, bypassRls: true });
+    if (rf.rows.length === 0) throw new NotFoundException('RFQ not found');
+    if (rf.rows[0].pr_id) await assertPrVisible(this.db, rf.rows[0].pr_id, { userId, role });
     const r = await this.db.query<any>(
       `SELECT n.id, n.round, n.source, n.notes, n.justification, n.rate_before, n.rate_after,
               n.resulting_quotation_version, n.created_at,

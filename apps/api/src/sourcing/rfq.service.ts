@@ -128,6 +128,7 @@ function isoPlusDays(days: number): string {
  * they sort first when auto-picking the roster.
  */
 import { SEALED_RFQ_SQL, isSealed, maskBids, sealedNote } from './tender.seal';
+import { PR_VISIBLE_SQL } from './pr-visibility';
 
 export const APPROVED_VENDOR_STATES = ['Active', 'Approved'];
 
@@ -440,8 +441,10 @@ export class RfqService {
    * credential.
    */
   async get(id: string, userId: string, role: string, costCenterIds: string[]) {
-    // Prototype `data-roles` for rfq-detail: procurement,cs,hod,vendor,mc,cfo.
-    if (!roleAllowed(role, 'procurement,cs,hod,vendor,mc,cfo')) {
+    // Prototype `data-roles` for rfq-detail was procurement,cs,hod,vendor,mc,cfo.
+    // 'vendor' is removed (audit B1): this payload holds every competitor's
+    // price; a supplier reads its own invitation through /supplier/... instead.
+    if (!roleAllowed(role, 'procurement,cs,hod,mc,cfo')) {
       throw new ForbiddenException('not permitted to view this RFQ');
     }
     return this.buildDetail(id, { userId, role, costCenterIds });
@@ -466,7 +469,10 @@ export class RfqService {
          FROM proc.rfq rf
          JOIN proc.purchase_requisitions pr ON pr.id = rf.pr_id
          LEFT JOIN core.users u ON u.id = rf.created_by_user_id
-        WHERE rf.id = $1::uuid`,
+        WHERE rf.id = $1::uuid
+          -- Only for someone who may see the PR (audit B1): e.g. a head of
+          -- department reads their own department's RFQs, not every one.
+          AND ${PR_VISIBLE_SQL('pr')}`,
       [id],
       { userId, role, costCenterIds },
     );
@@ -1552,7 +1558,10 @@ export class RfqService {
       `SELECT pr.id, pr.pr_number, pr.title, pr.status, pr.currency,
               pr.estimated_amount, pr.urgency, pr.flow_kind
          FROM proc.purchase_requisitions pr
-        WHERE pr.id = $1::uuid`,
+        WHERE pr.id = $1::uuid
+          -- Every role may open this screen, but only for a PR they may see
+          -- (audit B1): the requester their own, a HOD their department's.
+          AND ${PR_VISIBLE_SQL('pr')}`,
       [prId],
       ctx,
     );

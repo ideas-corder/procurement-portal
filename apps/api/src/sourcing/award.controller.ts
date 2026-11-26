@@ -64,6 +64,6 @@ export class AwardController {
   @Get('rfq/:id/negotiations')
   async negotiations(@Param('id') id: string, @Req() req: any) {
     const u = req.user as AuthenticatedUser;
-    return this.svc.negotiations(id, u.role);
+    return this.svc.negotiations(id, u.role, u.id);
   }
 }

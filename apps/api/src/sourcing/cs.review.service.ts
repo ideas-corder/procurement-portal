@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { DbService, type SessionContext } from '../db/db.service';
+import { assertPrVisible } from './pr-visibility';
 import { roleAllowed } from '@procurement/roles';
 // cs_reviews.revert_lines is jsonb and arrives through the CSV bridge as a
 // STRING, so a plain property access would be undefined forever.
@@ -119,6 +120,8 @@ export class CsReviewService {
    */
   async forPr(prId: string, userId: string, role: string, costCenterIds: string[]) {
     const ctx = { userId, role, costCenterIds };
+    // Only someone who may see the PR may read its review (audit B1).
+    await assertPrVisible(this.db, prId, ctx);
     const row = await this.loadLive(prId, ctx);
     if (!row) {
       // NO REVIEW ROW YET IS THE IMPLICIT DRAFT STATE, and it must offer the

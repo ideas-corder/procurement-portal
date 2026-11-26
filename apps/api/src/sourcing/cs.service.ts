@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { DbService, type SessionContext } from '../db/db.service';
+import { assertPrVisible } from './pr-visibility';
 import { roleAllowed } from '@procurement/roles';
 import { scoreCs, type CsWeights, type ScoredVendor } from './cs.scoring';
 import { lockPack } from '../governance/pack.lock';
@@ -755,6 +756,8 @@ export class CsService {
   /** The CS screen payload — renderCS's data, with the real scores attached. */
   async forPr(prId: string, userId: string, role: string, costCenterIds: string[]) {
     const ctx = { userId, role, costCenterIds };
+    // Only someone who may see the PR may read its prices (audit B1).
+    await assertPrVisible(this.db, prId, ctx);
 
     // Distinguish "this PR exists but has no CS yet" from "no such PR".
     // The first is a normal screen state the CS page renders with a Generate
