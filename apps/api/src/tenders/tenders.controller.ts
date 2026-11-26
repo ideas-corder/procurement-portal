@@ -73,9 +73,16 @@ export class TendersController {
 export class PublicTendersController {
   constructor(private readonly svc: TendersService) {}
 
-  /** GET /public/tenders?status=open|closed|all */
+  /**
+   * GET /public/tenders?status=open|closed|all — the board (newest 200).
+   * GET /public/tenders?ids=<uuid>,<uuid>,… — exactly these tenders, for a page
+   * that already knows which ones it needs (a supplier's own bids), so it does
+   * not depend on them being among the board's 200 (audit D7 / PPAF-47).
+   */
   @Get()
-  list(@Query('status') status?: string) { return this.svc.publicList(status); }
+  list(@Query('status') status?: string, @Query('ids') ids?: string) {
+    return ids !== undefined ? this.svc.publicByIds(ids) : this.svc.publicList(status);
+  }
 
   @Get(':rfqId')
   detail(@Param('rfqId', new ParseUUIDPipe()) rfqId: string) { return this.svc.publicDetail(rfqId); }

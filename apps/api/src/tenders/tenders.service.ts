@@ -412,8 +412,16 @@ export class TendersService {
       : which === 'closed'
         ? `AND NOT (rf.state = 'Open' AND rf.deadline_at > now()) AND rf.deadline_at > now() - interval '90 days'`
         : `AND rf.deadline_at > now() - interval '90 days'`;
+    // Open tenders first, soonest deadline first; then closed tenders NEWEST
+    // first (audit D7 / PPAF-47). Closed used to be oldest first too, so once
+    // there were more than 200 the tenders that had JUST closed – the ones
+    // people are waiting on – were the ones cut off.
     const r = await this.db.query<any>(
-      `${TENDER_SELECT} ${filter} ORDER BY (rf.state = 'Open' AND rf.deadline_at > now()) DESC, rf.deadline_at ASC LIMIT 200`,
+      `${TENDER_SELECT} ${filter}
+        ORDER BY (rf.state = 'Open' AND rf.deadline_at > now()) DESC,
+                 CASE WHEN rf.state = 'Open' AND rf.deadline_at > now() THEN rf.deadline_at END ASC,
+                 rf.deadline_at DESC
+        LIMIT 200`,
       [], { bypassRls: true },
     );
     const rows = r.rows.map((x: any) => PUBLIC(shapeTender(x)));
@@ -430,6 +438,23 @@ export class TendersService {
       tenders: rows,
       stats: { open: Number(s.open ?? 0), closingSoon: Number(s.closing_soon ?? 0), suppliers: Number(s.suppliers ?? 0) },
     };
+  }
+
+  /**
+   * The public cards of exactly these tenders (comma-separated ids, at most
+   * 500). Same public shape as the board and the detail page: nothing here is
+   * more than /public/tenders/:id already shows one at a time. Unknown ids are
+   * simply absent.
+   */
+  async publicByIds(idsCsv: string) {
+    const ids = [...new Set(String(idsCsv).split(',').map(s => s.trim()).filter(Boolean))];
+    if (ids.length > 500) throw new BadRequestException('At most 500 tender ids per request.');
+    if (ids.some(id => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))) {
+      throw new BadRequestException('ids must be tender ids (UUIDs), separated by commas.');
+    }
+    if (ids.length === 0) return { tenders: [] };
+    const r = await this.db.query<any>(`${TENDER_SELECT} AND rf.id = ANY($1::uuid[])`, [ids], { bypassRls: true });
+    return { tenders: r.rows.map((x: any) => PUBLIC(shapeTender(x))) };
   }
 
   async publicDetail(rfqId: string) {

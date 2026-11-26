@@ -54,8 +54,19 @@ export default function SupplierTenders() {
       api.get<{ tenders: Tender[] }>('/public/tenders?status=all'),
       api.get<Mine>('/supplier/tenders'),
       api.get<Inbox>('/supplier/inbox').catch(() => ({ data: {} as Inbox })),
-    ]).then(([b, m, i]) => {
-      setBoard(b.data.tenders); setMine(m.data); setMe(i.data.identity ?? null); setErr(null);
+    ]).then(async ([b, m, i]) => {
+      // The public board holds at most 200 tenders. My own bids and the tenders
+      // open to me must never depend on being among them (audit D7 / PPAF-47:
+      // a supplier's won bid vanished from My bids once there were 211), so any
+      // that are missing are fetched by id and added.
+      const have = new Set(b.data.tenders.map(t => t.id));
+      const missing = [...new Set([...m.data.myBids.map(x => x.rfqId), ...m.data.openTenders.map(x => x.rfqId)])]
+        .filter(id => !have.has(id));
+      let extra: Tender[] = [];
+      if (missing.length) {
+        extra = (await api.get<{ tenders: Tender[] }>(`/public/tenders?ids=${missing.join(',')}`)).data.tenders;
+      }
+      setBoard([...b.data.tenders, ...extra]); setMine(m.data); setMe(i.data.identity ?? null); setErr(null);
     }).catch(e => setErr(e.message));
   }, [ready, session]);
 
