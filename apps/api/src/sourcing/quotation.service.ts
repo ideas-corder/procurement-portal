@@ -815,17 +815,36 @@ export class QuotationService {
     if (!roleAllowed(role, 'procurement')) {
       throw new ForbiddenException('Only Procurement can withdraw quotes.');
     }
+    // Audit B4: the reason used to be echoed back and then lost; it is now
+    // required and kept in the audit log with the change.
+    const why = String(reason ?? '').trim();
+    if (!why) throw new BadRequestException('A reason is required to withdraw a quotation.');
 
     return this.db.withTransaction({ userId, role, costCenterIds }, async (run) => {
       const r = await run<any>(
-        `SELECT id, version, state, vendor_id FROM proc.quotations WHERE id = $1::uuid`,
+        `SELECT q.id, q.version, q.state, q.vendor_id, q.rfq_id, q.total_amount,
+                rf.rfq_number, rf.sourcing_mode, rf.pr_id
+           FROM proc.quotations q JOIN proc.rfq rf ON rf.id = q.rfq_id
+          WHERE q.id = $1::uuid`,
         [quotationId],
       );
       if (r.rows.length === 0) throw new NotFoundException('quotation not found');
       const q = r.rows[0];
+      // A sealed-tender bid is the supplier's final offer: nobody on the buying
+      // side may take it out of the competition (audit B4 – it could be used to
+      // drop the lowest bidder after the deadline and approve the next one).
+      if (q.sourcing_mode === 'open_tender') {
+        throw new BadRequestException(
+          `${q.rfq_number} is an open tender: a submitted bid is final and cannot be withdrawn by procurement.`,
+        );
+      }
       if (q.state !== QUOTE_STATE.ACTIVE) {
         throw new BadRequestException(`only a live quote can be withdrawn — V${q.version} is ${q.state}`);
       }
+      // Same window as recording or revising a quote: an Open RFQ on a PR still
+      // in procurement review. After that the quotes are a decision's record.
+      await this.requireOpenRfq(run, q.rfq_id);
+      await assertPrVisible(this.db, q.pr_id, { userId, role, costCenterIds });
 
       const w = await run<any>(
         `UPDATE proc.quotations
@@ -836,6 +855,26 @@ export class QuotationService {
       );
       if (w.rowCount === 0) {
         throw new BadRequestException('the quote changed while you were withdrawing it — reload and try again');
+      }
+
+      // Who withdrew it, when and why. 'update' because audit_log_action_check
+      // has no 'withdraw'. If the record cannot be written the withdrawal is
+      // undone: a change that leaves no trace is what B4 was about.
+      try {
+        await run(
+          `INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
+           VALUES ($1::uuid, 'proc.quotations', $2::text, 'update', $3::jsonb, $4::jsonb, $5::text)`,
+          [
+            userId, quotationId,
+            JSON.stringify({ state: 'Submitted', version: Number(q.version), vendor_id: q.vendor_id, rfq: q.rfq_number, total: Number(q.total_amount) }),
+            JSON.stringify({ state: 'Withdrawn', version: Number(q.version), by: 'procurement' }),
+            why,
+          ],
+        );
+      } catch (e) {
+        await run(`UPDATE proc.quotations SET state = 'Submitted' WHERE id = $1::uuid AND state = 'Withdrawn'`, [quotationId])
+          .catch(() => undefined);
+        throw e;
       }
 
       // The roster badge must fall back to "Awaiting quote" again.
@@ -850,7 +889,7 @@ export class QuotationService {
       return {
         quotation: { id: q.id, version: Number(q.version), state: 'Withdrawn' },
         prototype_state: PROTOTYPE_QUOTE_STATE['Withdrawn'],
-        transition: `V${q.version} withdrawn` + (reason ? ` — ${reason}` : ''),
+        transition: `V${q.version} withdrawn — ${why}`,
       };
     });
   }
