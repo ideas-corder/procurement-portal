@@ -28,6 +28,7 @@
 
 import { Injectable, BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { DbService } from '../db/db.service';
+import { pgArray } from '../db/pg-array';
 import { WorkflowService } from '../workflow/workflow.service';
 import { roleAllowed } from '@procurement/roles';
 import { LIGHT_ITEM_CATEGORY_IDS } from '@procurement/workflow-engine';
@@ -386,7 +387,9 @@ export class AdminService {
       amountMin: Number(b.amount_min),
       amountMax: Number(b.amount_max),
       category: b.category,
-      requiredRoles: b.required_roles ?? [],
+      // text[] crosses the psql CSV bridge as "{hod,procurement}"; the screen
+      // needs a list (PPAF-46: /admin-matrix crashed on .join of a string).
+      requiredRoles: pgArray(b.required_roles),
       routingKey: b.routing_key,
       active: b.active,
       effectiveFrom: b.effective_from,
