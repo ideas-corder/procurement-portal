@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import { useSession } from '../lib/session';
+import { safeNext } from '../lib/safeNext';
 
 export default function Login() {
   const { session, login } = useSession();
@@ -18,9 +19,9 @@ export default function Login() {
   }, [router.query.email]);
 
   // `?next=/path` returns the user where they were going (e.g. a tender they
-  // opened publicly). Only an in-app path is honoured, never another site.
-  const nextRaw = typeof router.query.next === 'string' ? router.query.next : '';
-  const next = nextRaw.startsWith('/') && !nextRaw.startsWith('//') ? nextRaw : '/dashboard';
+  // opened publicly). Only an in-app path is honoured, never another site –
+  // see lib/safeNext.ts for the cases a simple prefix check missed.
+  const next = safeNext(router.query.next);
 
   if (session) {
     if (typeof window !== 'undefined') router.replace(next);
