@@ -5,6 +5,7 @@ import { AppModule } from './app.module';
 import { NulGuardInterceptor } from './nul-guard.interceptor';
 import { errorResponse } from './http-error';
 import { securityHeaders } from './security-headers';
+import { assertDemoLoginSafe, demoLoginAllowed } from './auth/demo-login';
 import { randomBytes } from 'node:crypto';
 import { ArgumentsHost, Logger, ValidationPipe } from '@nestjs/common';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -47,6 +48,12 @@ async function bootstrap() {
     .split(',').map(s => s.trim()).filter(Boolean);
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { cors: false });
+  // Demo login (no password) must never be on in production (audit C1). After
+  // create(), because ConfigModule loads apps/api/.env during it.
+  assertDemoLoginSafe();
+  if (demoLoginAllowed()) {
+    Logger.warn('DEMO_LOGIN=1: accounts without a password can sign in with any password. Developer machine only.', 'Auth');
+  }
   // Behind a reverse proxy (Caddy/nginx), req.ip is the proxy unless express
   // is told to trust it; the sign-in limits (auth.controller) count per req.ip,
   // so without this every visitor would share one count. Set TRUST_PROXY to

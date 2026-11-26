@@ -113,7 +113,7 @@ export type ScreenId =
   | 'vendors' | 'vendor-detail' | 'vendor-risk'
   | 'audit' | 'audit-report'
   | 'admin-matrix' | 'admin-workflow' | 'admin-dimensions' | 'admin-uom'
-  | 'admin-categories'
+  | 'admin-categories' | 'admin-users'
   | 'settings' | 'acknowledge'
   | 'vendor-onboard-public' | 'login'
   // The separate tender screens (feature/open-tender).
@@ -185,6 +185,8 @@ export const SCREENS: ScreenDef[] = [
   { id: 'admin-dimensions', label: 'D365 Dimensions', roles: 'cs,procurement,cfo', icon: 'i-settings', section: 'Library' },
   { id: 'admin-uom', label: 'D365 UOM', roles: 'cs,procurement,cfo', icon: 'i-settings', section: 'Library' },
   { id: 'admin-categories', label: 'Line Categories', roles: 'cs,procurement,cfo', icon: 'i-settings', section: 'Library' },
+  // Audit C1 / PPAF-5: staff passwords. One-time set-password links; admin only.
+  { id: 'admin-users', label: 'Users & Passwords', roles: 'admin', icon: 'i-settings', section: 'Library' },
   { id: 'settings', label: 'Settings', roles: 'all', icon: 'i-settings', section: 'Library' },
   { id: 'acknowledge', label: 'Acknowledge request', roles: 'all', icon: 'i-mail', section: 'Library' },
 

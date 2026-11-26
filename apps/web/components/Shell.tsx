@@ -75,6 +75,8 @@ const ROUTES: Record<string, string> = {
   'admin-dimensions': '/admin-dimensions',
   'admin-uom': '/admin-uom',
   'admin-categories': '/admin-categories',
+  // Audit C1 / PPAF-5: list staff, issue one-time set-password links (admin only).
+  'admin-users': '/admin-users',
   settings: '/settings',
   // Wave 5 Track D. The vendor trio. Each is backed by the real risk model in
   // core.fn_vendor_composite(), so the Risk column, the risk matrix and the RFQ

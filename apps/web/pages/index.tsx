@@ -3,11 +3,15 @@ import { useRouter } from 'next/router';
 import { useSession } from '../lib/session';
 import { safeNext } from '../lib/safeNext';
 
+const DEV = process.env.NODE_ENV !== 'production';
+
 export default function Login() {
   const { session, login } = useSession();
   const router = useRouter();
-  const [email, setEmail] = useState('requester@pakboxes.pk');
-  const [password, setPassword] = useState('demo');
+  // Pre-filled demo account only in a development build (audit C1 / PPAF-5:
+  // real deployments sign in with real passwords).
+  const [email, setEmail] = useState(DEV ? 'requester@pakboxes.pk' : '');
+  const [password, setPassword] = useState(DEV ? 'demo' : '');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -33,7 +37,7 @@ export default function Login() {
     setErr(null);
     setBusy(true);
     try {
-      const pw = (password || '').trim() || 'demo';
+      const pw = (password || '').trim() || (DEV ? 'demo' : '');
       await login(email, pw);
       router.push(next);
     } catch (e: any) {

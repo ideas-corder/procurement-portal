@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'fs/promises';
 import { join, resolve } from 'path';
 import * as bcrypt from 'bcryptjs';
 import { DbService } from '../db/db.service';
+import { demoLoginAllowed } from './demo-login';
 
 /**
  * Supplier passwords (core.users.supplier_password_hash, which existed since
@@ -16,12 +17,13 @@ import { DbService } from '../db/db.service';
  * email in core.email_outbox + an .eml file, exactly as RFQ invitations are.
  * No SMTP is wired, so nothing is "sent" here.
  *
- * LOGIN RULE (see AuthService.login):
- *   - a vendor login WITH a password hash must present that password;
+ * LOGIN RULE (checkPassword, since audit C1 / PPAF-5 for staff too):
+ *   - any login WITH a password hash must present that password;
  *   - a vendor login created from an application WITHOUT a hash yet cannot sign
  *     in at all until it sets one (otherwise anyone knowing the email could);
- *   - the two seeded demo vendors, and all staff, keep the dev "any password"
- *     behaviour until real staff sign-in exists. That is unchanged on purpose.
+ *   - any other login without a hash signs in only under demo login
+ *     (DEMO_LOGIN=1 on a developer machine, never in production); otherwise
+ *     an administrator gives it a one-time set-password link (Admin → Users).
  */
 export const PASSWORD_MIN = 8;
 const LINK_HOURS_DEFAULT = 168; // 7 days
@@ -67,7 +69,7 @@ export class SupplierAccountService {
     );
     if (u.rows.length === 0) throw new NotFoundException('login not found');
     const user = u.rows[0];
-    if (user.role !== 'vendor') throw new BadRequestException('Password links are for supplier logins only.');
+    const isStaff = user.role !== 'vendor';
 
     // One live link per login: an older link is a second credential.
     await this.db.query(
@@ -87,6 +89,10 @@ export class SupplierAccountService {
     );
     const expiresAt = t.rows[0].expires_at;
     const link = `${SupplierAccountService.portalBase()}/set-password/${raw}`;
+
+    // Staff (audit C1 / PPAF-5): the administrator hands the link over in
+    // person (decision 2026-11-26); there is no SMTP, so no email is queued.
+    if (isStaff) return { link, expiresAt, email: user.email, outboxId: null };
 
     const subject = 'Your PakBoxes supplier portal account';
     const bodyText = [
@@ -141,8 +147,8 @@ export class SupplierAccountService {
     );
     if (r.rows.length === 0) return { valid: false, reason: 'This link is not valid.' };
     const t = r.rows[0];
-    if (t.used_at) return { valid: false, reason: 'This link has already been used. Ask Procurement for a new one if you need to reset your password.' };
-    if (t.expired === true) return { valid: false, reason: 'This link has expired. Ask Procurement for a new one.' };
+    if (t.used_at) return { valid: false, reason: 'This link has already been used. Ask for a new one (suppliers: Procurement; staff: your administrator) if you need to reset your password.' };
+    if (t.expired === true) return { valid: false, reason: 'This link has expired. Ask for a new one (suppliers: Procurement; staff: your administrator).' };
     return { valid: true, email: t.email, displayName: t.display_name, expiresAt: t.expires_at };
   }
 
@@ -164,8 +170,11 @@ export class SupplierAccountService {
     if (used.rows.length === 0) throw new BadRequestException('This link has already been used.');
     const hash = await bcrypt.hash(password, 10);
     await this.db.query(
+      // Any account: staff set their password through the same one-time link
+      // (audit C1 / PPAF-5). The column name is historical – it is the login
+      // password hash of every account.
       `UPDATE core.users SET supplier_password_hash = $2, supplier_locked_until = NULL, updated_at = now()
-        WHERE id = $1::uuid AND role = 'vendor'
+        WHERE id = $1::uuid
       RETURNING id`,
       [used.rows[0].user_id, hash], { bypassRls: true },
     );
@@ -173,10 +182,16 @@ export class SupplierAccountService {
   }
 
   /**
-   * The vendor half of the login rule. Returns null when the password is
-   * acceptable, or the refusal message.
+   * The login rule for EVERY account, staff and supplier (audit C1 / PPAF-5;
+   * staff used to sign in with any password). Returns null when the password
+   * is acceptable, or the refusal message:
+   *   - an account with a password must present it (always, demo login or not);
+   *   - a supplier created from an application cannot sign in before it sets one;
+   *   - any other account without a password signs in only under demo login
+   *     (developer machine, DEMO_LOGIN=1 – see demo-login.ts), otherwise it is
+   *     told to ask an administrator for a set-password link.
    */
-  async checkVendorPassword(userId: string, password: string | undefined): Promise<string | null> {
+  async checkPassword(userId: string, role: string, password: string | undefined): Promise<string | null> {
     const r = await this.db.query<any>(
       `SELECT u.supplier_password_hash AS hash,
               EXISTS (SELECT 1 FROM core.vendor_applications a WHERE a.login_user_id = u.id) AS from_application
@@ -189,10 +204,11 @@ export class SupplierAccountService {
       const ok = await bcrypt.compare(String(password ?? ''), String(row.hash));
       return ok ? null : 'invalid credentials';
     }
-    if (row.from_application === true) {
+    if (role === 'vendor' && row.from_application === true) {
       return 'This supplier account has no password yet. Use the set-password link Procurement sent you.';
     }
-    return null; // seeded demo supplier: dev behaviour, unchanged
+    if (demoLoginAllowed()) return null;
+    return 'This account has no password yet. Ask an administrator for a set-password link.';
   }
 
   private async outboxDir(): Promise<string> {

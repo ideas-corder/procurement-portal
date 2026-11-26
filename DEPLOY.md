@@ -168,7 +168,17 @@ It builds the three images, starts Postgres, applies the 55 migrations, rolls th
 app containers, and waits for each to report healthy. Expect roughly 5–10 minutes
 on the first build.
 
-Open `http://<VPS_IP>:8080` and log in with a seeded account.
+Every account needs a real password (audit C1 / PPAF-5 – there is no "any
+password" login on a server). Create the first administrator's link on the
+server, open it, and set the password:
+
+```bash
+PUBLIC_WEB_URL=http://<VPS_IP>:8080 node scripts/create-password-link.mjs admin@pakboxes.pk
+```
+
+Then open `http://<VPS_IP>:8080`, sign in as that administrator, and give every
+other staff member their own link from **Library → Users & Passwords**. Never set
+`DEMO_LOGIN` on the server: the API refuses to start with it in production.
 
 > Migrations are tracked in a `public.schema_migrations` ledger, so this script
 > only applies new files and is safe to re-run. (The laptop script

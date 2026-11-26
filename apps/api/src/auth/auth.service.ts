@@ -43,10 +43,10 @@ export class AuthService {
   ) {}
 
   /**
-   * Local-dev login. Reads the seeded users; for the demo we accept any
-   * non-empty password (since seed.sql didn't store hashes). Production
-   * would verify bcrypt against `users.password_hash` (added in a later
-   * migration).
+   * Sign in: the account must exist and be active, and its password must be
+   * right (SupplierAccountService.checkPassword). Accounts without a password
+   * get one through a one-time link from an administrator; only a developer
+   * machine with DEMO_LOGIN=1 lets them in without one.
    */
   async login(input: LoginInput): Promise<{ token: string; user: AuthenticatedUser }> {
     const r = await this.db.query<{
@@ -66,12 +66,11 @@ export class AuthService {
     );
     if (r.rows.length === 0) throw new UnauthorizedException('invalid credentials');
     const u = r.rows[0];
-    // Supplier logins check a real password (SupplierAccountService). Staff
-    // and the seeded demo suppliers keep the dev behaviour above.
-    if (u.role === 'vendor') {
-      const refusal = await this.suppliers.checkVendorPassword(u.id, input.password);
-      if (refusal) throw new UnauthorizedException(refusal);
-    }
+    // EVERY login checks a password (audit C1 / PPAF-5: staff used to be let in
+    // with any password). The rule, including the developer-only demo login,
+    // is in SupplierAccountService.checkPassword.
+    const refusal = await this.suppliers.checkPassword(u.id, u.role, input.password);
+    if (refusal) throw new UnauthorizedException(refusal);
     const user: AuthenticatedUser = {
       id: u.id,
       email: u.email,

@@ -1,7 +1,8 @@
-// `/set-password/:token` — a new supplier sets its password.
+// `/set-password/:token` — set your password from a one-time link.
 //
-// Public page (no session): the one-time link Procurement passes on after
-// approving an onboarding application. The API checks the token; this page
+// Public page (no session). The link comes from Procurement (a supplier, after
+// its onboarding application is approved) or from an administrator (staff,
+// Admin → Users – audit C1 / PPAF-5). The API checks the token; this page
 // only shows whose account it is, collects the password twice and submits.
 
 import { useEffect, useState } from 'react';
@@ -56,7 +57,7 @@ export default function SetPassword() {
       <div className="login-shell">
         <div style={{ textAlign: 'center', marginBottom: 32 }}>
           <div className="brand-logo lg">P</div>
-          <h1 style={{ fontSize: 24, fontWeight: 700, color: 'var(--navy)', marginBottom: 4 }}>Supplier portal</h1>
+          <h1 style={{ fontSize: 24, fontWeight: 700, color: 'var(--navy)', marginBottom: 4 }}>Procurement Portal</h1>
           <p className="text-mute text-sm">Set your password</p>
         </div>
         <div className="card">
