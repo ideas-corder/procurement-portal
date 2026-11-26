@@ -3,6 +3,7 @@ import {
   Logger, NotFoundException, PayloadTooLargeException,
 } from '@nestjs/common';
 import { SEALED_RFQ_SQL } from '../sourcing/tender.seal';
+import { assertPrVisible } from '../sourcing/pr-visibility';
 import { DbService } from '../db/db.service';
 import { roleAllowed } from '@procurement/roles';
 import { createReadStream } from 'node:fs';
@@ -143,12 +144,9 @@ export class AttachmentsService {
     if (!roleAllowed(role, 'procurement,hod,requester,cs')) {
       throw new ForbiddenException('Only the requester or an approver may attach files to a PR.');
     }
-    const pr = await this.db.query<any>(
-      `SELECT id FROM proc.purchase_requisitions WHERE id = $1::uuid`,
-      [prId],
-      { role, userId, costCenterIds },
-    );
-    if (pr.rows.length === 0) throw new NotFoundException('PR not found');
+    // Exists AND may be seen by this user (audit B2): a requester attaches to
+    // their own PR, a head of department to their department's.
+    await assertPrVisible(this.db, prId, { userId, role, costCenterIds });
     return this.uploadToParent('pr', prId, userId, role, costCenterIds, req, filename, mimeType, declaredKind);
   }
 
@@ -317,7 +315,8 @@ export class AttachmentsService {
 
     const r = await this.db.query<any>(
       `SELECT a.id, a.name, a.mime_type, a.size_bytes, a.status, a.version,
-              a.parent_type, a.parent_id, f.bucket, f.object_key, f.sha256
+              a.parent_type, a.parent_id, a.uploaded_by_user_id,
+              f.bucket, f.object_key, f.sha256
          FROM core.attachment_registry a
          JOIN core.files f ON f.id = a.file_id
         WHERE a.id = $1::uuid`,
@@ -329,6 +328,10 @@ export class AttachmentsService {
     if (row.status === 'VOID') {
       throw new NotFoundException('that attachment has been voided');
     }
+
+    // WHO MAY READ THIS FILE (audit B2). The role list above only said "may read
+    // attachments at all"; any requester could fetch any department's files by id.
+    await this.assertMayRead(row, { userId, role, costCenterIds });
 
     // SEALED TENDER: a vendor's quotation document shows its prices, so it stays
     // closed until the tender's deadline, like the prices themselves
@@ -395,8 +398,59 @@ export class AttachmentsService {
     };
   }
 
+  /**
+   * May this user read this attachment? (audit B2)
+   *
+   * - On a PR: only someone who may see the PR (pr-visibility.ts).
+   * - On an RFQ: a document procurement PUBLISHED with a tender is public
+   *   anyway; otherwise it is a supplier's bid document, readable by the
+   *   supplier who uploaded it, by procurement / CS, or by someone who may see
+   *   the RFQ's PR – and, on a tender still sealed, by nobody but its uploader
+   *   until the deadline, whether or not it was attached to a bid yet (the old
+   *   seal check only covered files already linked to a quotation).
+   */
+  private async assertMayRead(
+    row: { id: string; parent_type: string; parent_id: string; uploaded_by_user_id: string | null },
+    ctx: { userId: string; role: string; costCenterIds: string[] },
+  ): Promise<void> {
+    if (row.parent_type === 'pr') {
+      await assertPrVisible(this.db, row.parent_id, ctx);
+      return;
+    }
+    if (row.parent_type !== 'rfq') throw new NotFoundException('no attachment with that id');
+
+    const rf = await this.db.query<any>(
+      `SELECT rf.pr_id, rf.rfq_number, rf.deadline_at, ${SEALED_RFQ_SQL} AS sealed,
+              EXISTS (SELECT 1 FROM proc.rfq_documents d
+                       WHERE d.rfq_id = rf.id AND d.attachment_id = $2::uuid) AS published
+         FROM proc.rfq rf WHERE rf.id = $1::uuid`,
+      [row.parent_id, row.id],
+      { ...ctx, bypassRls: true },
+    );
+    if (rf.rows.length === 0) throw new NotFoundException('no attachment with that id');
+    const t = rf.rows[0];
+    const yes = (v: unknown) => v === true || v === 't';
+    if (yes(t.published)) return;
+
+    const mine = row.uploaded_by_user_id === ctx.userId;
+    if (mine) return;
+    if (yes(t.sealed)) {
+      throw new ForbiddenException(
+        `This is a bid document on sealed tender ${t.rfq_number}. It opens when the deadline passes (${t.deadline_at}).`,
+      );
+    }
+    if (roleAllowed(ctx.role, 'procurement,cs')) return;
+    if (t.pr_id) {
+      await assertPrVisible(this.db, t.pr_id, ctx);
+      return;
+    }
+    throw new NotFoundException('no attachment with that id');
+  }
+
   /** GET /pr/:id/attachments — the live set, with its version history. */
   async listForPr(prId: string, userId: string, role: string, costCenterIds: string[]) {
+    // Only for someone who may see the PR (audit B2).
+    await assertPrVisible(this.db, prId, { userId, role, costCenterIds });
     const r = await this.db.query<any>(
       `SELECT a.id, a.name, a.mime_type, a.size_bytes, a.kind, a.status, a.version,
               a.visibility, a.uploaded_at, a.superseded_by, f.bucket, f.object_key, f.sha256
