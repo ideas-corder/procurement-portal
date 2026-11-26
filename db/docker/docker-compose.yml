@@ -35,7 +35,10 @@ services:
       POSTGRES_DB: procurementDB
       PGDATA: /var/lib/postgresql/data/pgdata
     ports:
-      - "55432:5432"
+      # Local machine only (audit A9). "55432:5432" published the superuser
+      # login (proc / proc_local) to every machine on the same network. Tools
+      # on this laptop still connect to localhost:55432; the API uses docker exec.
+      - "127.0.0.1:55432:5432"
     volumes:
       - procurement-portal-pgdata:/var/lib/postgresql/data
       - ../migrations:/docker-entrypoint-initdb.d/migrations:ro
