@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { NulGuardInterceptor } from './nul-guard.interceptor';
+import { errorResponse } from './http-error';
+import { randomBytes } from 'node:crypto';
 import { ArgumentsHost, Logger, ValidationPipe } from '@nestjs/common';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join as pathJoin } from 'node:path';
@@ -24,7 +26,10 @@ function logCrash(scope: string, err: unknown) {
   try {
     const dir = CRASH_LOG.replace(/[\\/][^\\/]+$/, '');
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const line = `[${new Date().toISOString()}] [${scope}] ${(err as any)?.stack || err}\n`;
+    // A DbError keeps the statement and psql's output in `detail` (never sent
+    // to the client), so that is written here, where it is needed.
+    const detail = (err as any)?.detail ? `\n${(err as any).detail}` : '';
+    const line = `[${new Date().toISOString()}] [${scope}] ${(err as any)?.stack || err}${detail}\n`;
     appendFileSync(CRASH_LOG, line);
   } catch { /* ignore */ }
 }
@@ -76,25 +81,16 @@ async function bootstrap() {
       const req = ctx.getRequest();
       const res = ctx.getResponse();
       const e = exception as any;
-      const status = e?.getStatus?.() ?? e?.status ?? 500;
-      // Preserve a STRUCTURED response body. The previous extraction took only
-      // `e.response.message`, which silently discarded every other key — so an
-      // exception carrying per-field detail (e.g. the workflow config validator's
-      // `errors` array) reached the client as a bare message and the UI had
-      // nothing to show an admin about why a save was refused. String responses
-      // behave exactly as before.
-      const eo = e?.response;
-      const respBody =
-        eo && typeof eo === 'object' && !Array.isArray(eo)
-          ? eo
-          : eo?.message ?? e?.message ?? 'Internal server error';
-      const errorTag = e?.response?.error ?? e?.name ?? 'Internal';
-      logCrash('exception', e);
-      Logger.error(`${req?.method ?? '?'} ${req?.url ?? '?'} -> ${status} ${JSON.stringify(respBody)}`, e?.stack, 'Http');
-      const out = typeof respBody === 'string'
-        ? { statusCode: status, message: respBody, error: errorTag }
-        : { statusCode: status, ...respBody, error: errorTag };
-      res.status(status).json(out);
+      // What the client sees is decided in http-error.ts: HttpException bodies
+      // pass through (structured ones too, e.g. the workflow validator's
+      // `errors`), a database refusal shows only Postgres' sentence, anything
+      // else a fixed sentence. The full error – SQL included – goes to the
+      // crash log under `ref`, so a reported reference finds it.
+      const ref = randomBytes(4).toString('hex');
+      const { status, body } = errorResponse(e, ref);
+      logCrash(`exception ref=${ref}`, e);
+      Logger.error(`${req?.method ?? '?'} ${req?.url ?? '?'} -> ${status} ${JSON.stringify(body)} ref=${ref}`, e?.stack, 'Http');
+      res.status(status).json(body);
     },
   });
 

@@ -141,12 +141,36 @@ export class DbService {
       child.on('error', reject);
       child.on('close', code => {
         if (code === 0) resolve(stdout);
-        else reject(new Error(`psql exited ${code}: ${stderr || stdout}\nSQL was:\n${sql}`));
+        else reject(DbError.fromPsql(code, stderr || stdout, sql));
       });
       child.stdin.on('error', () => { /* ignore */ });
       child.stdin.write(sql);
       child.stdin.end();
     });
+  }
+}
+
+/**
+ * A statement the database refused.
+ *
+ * `message` is ONLY Postgres' own sentence (the text after `ERROR:`), because
+ * that is what may reach a user: trigger refusals such as an illegal PR status
+ * move are written for people and the screens show them. The statement, the
+ * SET LOCAL session lines (user id, role, cost centres) and psql's full stderr
+ * are in `detail`, which goes to the crash log and never into a response.
+ * (Audit A3: the old Error put all of it in `message`, and the global filter
+ * sent `message` to the browser.)
+ */
+export class DbError extends Error {
+  constructor(message: string, readonly detail: string) {
+    super(message);
+    this.name = 'DbError';
+  }
+
+  static fromPsql(code: number | null, output: string, sql: string): DbError {
+    const m = /ERROR:\s+(.*)/.exec(output);
+    const sentence = (m ? m[1] : 'The database could not complete the request.').trim().slice(0, 300);
+    return new DbError(sentence, `psql exited ${code}: ${output}\nSQL was:\n${sql}`);
   }
 }
 
