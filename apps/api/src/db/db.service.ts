@@ -10,7 +10,7 @@
 //   query<T>(sql, params?, ctx?) -> { rows, rowCount }
 //   withTransaction(ctx, fn)       -> result
 
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { spawn } from 'child_process';
 
 export type QueryParams = any[];
@@ -171,7 +171,7 @@ function wrapWithContext(sql: string, params: QueryParams, ctx?: SessionContext)
   else setLines.push(`SET LOCAL app.bypass_rls = 'false';`);
   if (ctx?.userId) setLines.push(`SET LOCAL app.current_user_id = '${escapeUuid(ctx.userId)}';`);
   else setLines.push(`SET LOCAL app.current_user_id = '';`);
-  if (ctx?.role) setLines.push(`SET LOCAL app.user_role = '${escapeText(ctx.role)}';`);
+  if (ctx?.role) setLines.push(`SET LOCAL app.user_role = '${sqlText(ctx.role)}';`);
   else setLines.push(`SET LOCAL app.user_role = '';`);
   if (ctx?.costCenterIds && ctx.costCenterIds.length) {
     setLines.push(`SET LOCAL app.user_cost_centers = '${ctx.costCenterIds.map(escapeUuid).join(',')}';`);
@@ -184,24 +184,25 @@ function wrapWithContext(sql: string, params: QueryParams, ctx?: SessionContext)
   // empty string, which matches no uuid and therefore scopes them to nothing.
   if (ctx?.departmentId) setLines.push(`SET LOCAL app.user_department_id = '${escapeUuid(ctx.departmentId)}';`);
   else setLines.push(`SET LOCAL app.user_department_id = '';`);
-  if (ctx?.correlationId) setLines.push(`SET LOCAL app.correlation_id = '${escapeText(ctx.correlationId)}';`);
+  if (ctx?.correlationId) setLines.push(`SET LOCAL app.correlation_id = '${sqlText(ctx.correlationId)}';`);
   else setLines.push(`SET LOCAL app.correlation_id = '';`);
   // Rule 5. Always set, so a statement that forgets to declare itself fails
   // closed inside the trigger rather than inheriting a value from elsewhere.
   setLines.push(
-    `SET LOCAL app.vendor_change_token = '${ctx?.vendorChangeToken ? escapeText(ctx.vendorChangeToken) : ''}';`,
+    `SET LOCAL app.vendor_change_token = '${ctx?.vendorChangeToken ? sqlText(ctx.vendorChangeToken) : ''}';`,
   );
 
   return `BEGIN;\n${setLines.join('\n')}\n${withSemicolon}\nCOMMIT;\n`;
 }
 
-function literalize(v: any): string {
+/** Exported for tests only (db.literal.test.ts). */
+export function literalize(v: any): string {
   if (v === null || v === undefined) return 'NULL';
   if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   if (typeof v === 'boolean') return v ? 'true' : 'false';
   if (v instanceof Date) return `'${v.toISOString()}'`;
   if (Array.isArray(v)) return arrayLiteral(v);
-  return `'${escapeText(String(v))}'`;
+  return `'${sqlText(String(v))}'`;
 }
 
 /**
@@ -220,10 +221,25 @@ function arrayLiteral(v: any[]): string {
     const s = String(el).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     return `"${s}"`;
   });
-  return `'{${parts.join(',')}}'`;
+  // The whole `{...}` sits inside ONE single-quoted SQL literal, so it goes
+  // through sqlText as well: a `'` inside an element used to end that literal
+  // early (["O'Brien"] -> '{"O'Brien"}'), and a NUL is refused there too.
+  return `'${sqlText(`{${parts.join(',')}}`)}'`;
 }
 
-function escapeText(s: string) {
+/**
+ * The ONE way a value becomes the inside of a single-quoted SQL literal.
+ *
+ * Statements are sent to `psql -f -` as text, so this is all that stands
+ * between a request field and the SQL. Doubling `'` is enough for Postgres
+ * (standard_conforming_strings is on, so `\` is an ordinary character), but a
+ * NUL byte is not: psql stops reading the line at a NUL, the string literal is
+ * left open, and whatever follows is read as SQL and psql commands (`\!` runs a
+ * shell). Postgres cannot store NUL in text anyway, so any value holding one is
+ * refused outright rather than cleaned.
+ */
+export function sqlText(s: string): string {
+  if (s.includes('\0')) throw new BadRequestException('Text contains an invalid character.');
   return s.replace(/'/g, "''");
 }
 

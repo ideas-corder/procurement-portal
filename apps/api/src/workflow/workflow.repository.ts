@@ -7,7 +7,7 @@
 // planAdvance() call computes.
 
 import { Injectable, Logger } from '@nestjs/common';
-import { DbService } from '../db/db.service';
+import { DbService, sqlText } from '../db/db.service';
 import {
   DEFAULT_GOVERNANCE_STEPS,
   DEFAULT_MANAGEMENT_THRESHOLD,
@@ -433,8 +433,10 @@ export class WorkflowRepository {
     }
   }
 
+  /** Values are interpolated into SQL here, so they go through the shared
+   *  escaper (doubles `'`, refuses NUL) – never a local copy of it. */
   private escape(s: string): string {
-    return s.replace(/'/g, "''");
+    return sqlText(s);
   }
 
   private escapeUuid(u: string): string {

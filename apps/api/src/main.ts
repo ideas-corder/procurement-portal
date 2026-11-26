@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { NulGuardInterceptor } from './nul-guard.interceptor';
 import { ArgumentsHost, Logger, ValidationPipe } from '@nestjs/common';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join as pathJoin } from 'node:path';
@@ -40,6 +41,8 @@ async function bootstrap() {
 
   const app = await NestFactory.create(AppModule, { cors: false });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  // A NUL character is never valid input; refuse it before any service runs.
+  app.useGlobalInterceptors(new NulGuardInterceptor());
 
   app.enableCors({
     origin: (origin, cb) => {
