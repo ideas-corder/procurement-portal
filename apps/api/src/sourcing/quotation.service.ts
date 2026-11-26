@@ -600,13 +600,24 @@ export class QuotationService {
       if (body?.vendorId && body.vendorId !== expectedVendorId) {
         throw new BadRequestException('a supplier may only submit their own quote');
       }
+      // CURRENCY AND FX ARE THE RFQ'S, NEVER THE SUPPLIER'S (audit B5). Quotes
+      // are ranked on normalized_total_pkr = total x fx_rate, and fx defaults
+      // to 1, so a supplier choosing "USD" (or sending fxRate 0.001) could rank
+      // first with the same number. Every supplier on an RFQ quotes in its
+      // currency; procurement-recorded quotes (record / supersede) keep their
+      // own currency and rate, entered by an officer.
+      const rfqCurrency = String(invitation.rfq_currency || 'PKR').trim();
+      const asked = body?.currency ? String(body.currency).trim() : '';
+      if (asked && asked.toUpperCase() !== rfqCurrency.toUpperCase()) {
+        throw new BadRequestException(`This RFQ is quoted in ${rfqCurrency}. Enter your prices in ${rfqCurrency}.`);
+      }
 
       return this.appendVersion(run, {
         rfqId: invitation.rfq_id,
         rfqCurrency: invitation.rfq_currency,
         vendorId: expectedVendorId,
         userId,
-        body: { ...body, vendorId: expectedVendorId },
+        body: { ...body, vendorId: expectedVendorId, currency: rfqCurrency, fxRate: undefined },
         invitationId: invitation.id,
         // Re-submitting from the supplier portal IS the revision. Refusing it
         // the way record() does would strand a vendor who genuinely wants to
