@@ -4,6 +4,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { NulGuardInterceptor } from './nul-guard.interceptor';
 import { errorResponse } from './http-error';
+import { securityHeaders } from './security-headers';
 import { randomBytes } from 'node:crypto';
 import { ArgumentsHost, Logger, ValidationPipe } from '@nestjs/common';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -54,6 +55,9 @@ async function bootstrap() {
     const v = process.env.TRUST_PROXY;
     app.set('trust proxy', /^\d+$/.test(v) ? Number(v) : v);
   }
+  // Security headers on every response (audit A4); no "X-Powered-By: Express".
+  app.disable('x-powered-by');
+  app.use(securityHeaders);
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   // A NUL character is never valid input; refuse it before any service runs.
   app.useGlobalInterceptors(new NulGuardInterceptor());
