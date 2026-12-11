@@ -32,9 +32,10 @@ export type Tender = {
   documents: TenderDoc[];
   /** Live auction (2026-12-11); absent on older payloads = sealed. */
   biddingMode?: 'sealed' | 'auction';
+  /** Bidders and the public get only minDecrementPct (they must not know the deadline can move). */
   auction?: {
-    windowMinutes: number; extendByMinutes: number; maxExtensions: number; extensionsUsed: number;
-    minDecrementPct: number | null; originalDeadlineAt: string | null;
+    windowMinutes?: number; extendByMinutes?: number; maxExtensions?: number; extensionsUsed?: number;
+    minDecrementPct: number | null; originalDeadlineAt?: string | null;
   } | null;
 };
 
@@ -235,7 +236,8 @@ export function AuctionChip({ t }: { t: Pick<Tender, 'biddingMode' | 'auction'> 
   const a = t.auction;
   return (
     <span className="tp-auction-chip" data-auction-chip="">
-      Live auction{a && a.extensionsUsed > 0 ? ` · extended ${a.extensionsUsed}/${a.maxExtensions}` : ''}
+      {/* Extensions only on staff payloads; bidders' payloads never carry them. */}
+      Live auction{a && (a.extensionsUsed ?? 0) > 0 ? ` · extended ${a.extensionsUsed}/${a.maxExtensions}` : ''}
     </span>
   );
 }

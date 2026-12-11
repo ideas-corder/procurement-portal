@@ -9,7 +9,8 @@ import { money } from './kit';
 export type Live = {
   serverNow: string; accepting: boolean; deadlineAt: string; originalDeadlineAt: string | null; currency: string;
   biddingMode: 'sealed' | 'auction'; bidders: number; lowestTotal: number | null;
-  auction: { windowMinutes: number; extendByMinutes: number; maxExtensions: number; extensionsUsed: number; minDecrementPct: number | null } | null;
+  /** Staff get the extension rules; bidders get only minDecrementPct (they must not know the deadline can move). */
+  auction: { windowMinutes?: number; extendByMinutes?: number; maxExtensions?: number; extensionsUsed?: number; minDecrementPct: number | null } | null;
   me?: { total: number; rank: number | null } | null;
   extensions?: Array<{ n: number; from: string; to: string; at: string }>;
 };
@@ -67,15 +68,18 @@ function useCountdown(deadline: string | null, offset: number) {
 export function AuctionLivePanel({ live, offset, banner }: { live: Live; offset: number; banner?: string | null }) {
   const { text, ms } = useCountdown(live.accepting ? live.deadlineAt : null, offset);
   const a = live.auction;
-  const inWindow = !!a && live.accepting && ms <= a.windowMinutes * 60000;
+  // Only staff payloads carry the extension rules. A bidder sees the timer and
+  // nothing that hints the deadline can move: no "extended", no banner, no rules.
+  const staff = !!a && typeof a.maxExtensions === 'number';
+  const inWindow = staff && live.accepting && ms <= (a!.windowMinutes ?? 0) * 60000;
   const me = live.me;
   return (
     <div className="al-panel" data-auction-live="">
       <div className="al-head">
         <span className="al-tag">Live auction</span>
-        {a && <span className="al-ext" data-auction-ext="">Extended {a.extensionsUsed} of {a.maxExtensions}</span>}
+        {staff && <span className="al-ext" data-auction-ext="">Extended {a!.extensionsUsed ?? 0} of {a!.maxExtensions}</span>}
       </div>
-      {banner && <div className="al-banner" data-auction-banner="">{banner}</div>}
+      {staff && banner && <div className="al-banner" data-auction-banner="">{banner}</div>}
       <div className={`al-clock${inWindow ? ' hot' : ''}`} data-auction-countdown="">
         {live.accepting ? text : 'Closed'}
       </div>
@@ -93,8 +97,8 @@ export function AuctionLivePanel({ live, offset, banner }: { live: Live; offset:
       </div>
       {a && (
         <div className="al-rules">
-          A bid in the last {a.windowMinutes} min adds {a.extendByMinutes} min (at most {a.maxExtensions} time{a.maxExtensions === 1 ? '' : 's'}).
-          {' '}Each new bid must be lower than your last{a.minDecrementPct ? ` by at least ${a.minDecrementPct}%` : ''}. Names are never shown.
+          {staff && <>A bid in the last {a.windowMinutes} min adds {a.extendByMinutes} min (at most {a.maxExtensions} time{a.maxExtensions === 1 ? '' : 's'}). Bidders are not told. </>}
+          Each new bid must be lower than {staff ? 'the bidder\'s' : 'your'} last{a.minDecrementPct ? ` by at least ${a.minDecrementPct}%` : ''}. Names are never shown.
         </div>
       )}
     </div>

@@ -528,6 +528,10 @@ export class TendersService {
     };
 
     if (audience === 'supplier') {
+      // A bidder never learns that the deadline can move (forBidders): only the
+      // current deadline and the minimum drop.
+      out.originalDeadlineAt = null;
+      if (out.auction) out.auction = { minDecrementPct: out.auction.minDecrementPct };
       // Same rule as the supplier tender page: joined, or in one of its categories.
       const mine = await this.db.query<any>(
         `SELECT EXISTS (SELECT 1 FROM proc.rfq_invitations i WHERE i.rfq_id = $1::uuid AND i.vendor_id = $2::uuid) AS joined,
@@ -595,7 +599,7 @@ export class TendersService {
     if (!m.invitation_id && m.in_category !== true) throw new NotFoundException('tender not found');
 
     return {
-      tender: t,
+      tender: forBidders(t),
       invitationId: m.invitation_id ?? null,
       eligible: m.in_category === true,
       // Sealed: one bid, final. Live auction: bid again (lower) until the deadline.
@@ -652,6 +656,18 @@ export class TendersService {
  * and put it straight back); no public page shows it.
  */
 function PUBLIC(t: ReturnType<typeof shapeTender>) {
-  const { department: _internal, ...rest } = t;
+  const { department: _internal, ...rest } = forBidders(t);
   return rest;
+}
+
+/**
+ * What a bidder (and the public) may know about a live auction (user decision
+ * 2026-12-11): that it IS one, and the minimum drop per bid – but NOT that the
+ * deadline can move. Otherwise everyone waits for the extra time instead of
+ * bidding. So no trigger window, extension size, maximum, extensions used or
+ * original deadline; a supplier only ever sees the current deadline.
+ */
+function forBidders<T extends { auction: any }>(t: T): T {
+  if (!t.auction) return t;
+  return { ...t, auction: { minDecrementPct: t.auction.minDecrementPct ?? null } };
 }

@@ -75,7 +75,8 @@ check(await p.locator('[data-tender-card] [data-auction-chip]').count() >= 1, 't
 const pub = await (await b.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
 await pub.goto(`${WEB}/open-tenders`, { waitUntil: 'networkidle' });
 await pub.fill('[data-filter-q]', String(run)); await pub.waitForTimeout(800);
-check(/Live auction · extended 1\/3/.test(await pub.textContent('[data-public-tenders]').catch(() => '')), 'public board shows "Live auction · extended 1/3"');
+const pubText = await pub.textContent('[data-public-tenders]').catch(() => '');
+check(/Live auction/.test(pubText) && !/extend/i.test(pubText), 'public board shows "Live auction" and nothing about extensions');
 
 // 5. close and approve the lowest
 sql(`UPDATE proc.rfq SET deadline_at=now()-interval '1 second' WHERE id='${id}'`);

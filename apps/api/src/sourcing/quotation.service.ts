@@ -671,10 +671,9 @@ export class QuotationService {
       // 3. Store the bid. If that fails after an extension, take the extension back.
       try {
         const result = await append(true);
-        return {
-          ...result,
-          auction: { deadlineAt: claim.deadline_at, extended, extensionsUsed: Number(claim.extend_count) },
-        };
+        // Only the current deadline goes back to the bidder: whether this bid
+        // extended it stays hidden (bidders must not know the deadline can move).
+        return { ...result, auction: { deadlineAt: claim.deadline_at } };
       } catch (e) {
         if (extended) {
           await run(`SELECT proc.fn_auction_unclaim($1::uuid, $2::int)`, [invitation.rfq_id, Number(claim.extend_count)])

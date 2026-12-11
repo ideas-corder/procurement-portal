@@ -33,7 +33,10 @@ const t = await api('/tenders', { method: 'POST', token: proc, body: { title: `A
 check(t.status === 201, 'auction tender created', `${t.status}`);
 const id = t.data.id;
 const pub = (await api(`/public/tenders/${id}`)).data;
-check(pub.biddingMode === 'auction' && pub.auction?.maxExtensions === 2 && pub.auction?.extensionsUsed === 0, 'public detail shows the auction rules', JSON.stringify(pub.auction));
+// Bidders and the public must not learn that the deadline can move (decision 2026-12-11).
+check(pub.biddingMode === 'auction' && pub.auction?.minDecrementPct === 1
+  && ['windowMinutes', 'extendByMinutes', 'maxExtensions', 'extensionsUsed', 'originalDeadlineAt'].every(k => !(k in pub.auction)),
+  'public detail says "auction" + min drop, nothing about extensions', JSON.stringify(pub.auction));
 
 const A = await supplier('Alpha'), B = await supplier('Bravo');
 async function bid(S, total) {
@@ -60,15 +63,20 @@ const near = () => sql(`UPDATE proc.rfq SET created_at=now()-interval '2 days', 
 near();
 const e1 = await bid(A, 96000);
 let [n, mins] = state();
-check(e1.status === 201 && e1.data.auction?.extended === true && n === 1 && mins >= 12 && mins <= 13, 'bid 3 min before the deadline extends it by 10 min (1/2)', `count ${n}, ${mins} min left`);
+check(e1.status === 201 && n === 1 && mins >= 12 && mins <= 13, 'bid 3 min before the deadline extends it by 10 min (1/2)', `count ${n}, ${mins} min left`);
+check(e1.data.auction && Object.keys(e1.data.auction).join() === 'deadlineAt', 'the bidder is told only the new deadline, not that it was extended', JSON.stringify(e1.data.auction));
 near();
 const e2 = await bid(B, 95000);
 [n, mins] = state();
-check(e2.status === 201 && e2.data.auction?.extended === true && n === 2, 'second late bid extends again (2/2)', `count ${n}, ${mins} min left`);
+check(e2.status === 201 && n === 2, 'second late bid extends again (2/2)', `count ${n}, ${mins} min left`);
 near();
 const e3 = await bid(A, 94000);
 [n, mins] = state();
-check(e3.status === 201 && e3.data.auction?.extended === false && n === 2 && mins <= 3, 'third late bid is accepted but no more extension (max reached)', `count ${n}, ${mins} min left`);
+check(e3.status === 201 && n === 2 && mins <= 3, 'third late bid is accepted but no more extension (max reached)', `count ${n}, ${mins} min left`);
+const sdx = (await api(`/supplier/tenders/${id}`, { token: A.token })).data;
+check(sdx.tender.auction && !('extensionsUsed' in sdx.tender.auction) && !('maxExtensions' in sdx.tender.auction), 'supplier tender page payload carries no extension info');
+const staff = (await api(`/tenders/${id}`, { token: proc })).data;
+check(staff.tender.auction?.extensionsUsed === 2 && staff.tender.auction?.maxExtensions === 2, 'procurement still sees extensions 2 of 2');
 check(sql(`SELECT count(*) FROM proc.rfq_extensions WHERE rfq_id='${id}'`) === '2', '2 extensions recorded');
 check(sql(`SELECT count(*) FROM audit.audit_log WHERE entity_id='${id}' AND reason LIKE 'live auction: bid in the last minutes%'`) === '2', '2 extensions in the audit log');
 

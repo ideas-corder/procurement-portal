@@ -42,7 +42,9 @@ const la = await api(`/supplier/tenders/${id}/live`, { token: A.token });
 const lb = await api(`/supplier/tenders/${id}/live`, { token: B.token });
 check(la.data.lowestTotal === 95000 && la.data.me?.total === 100000 && la.data.me?.rank === 2, 'Alpha sees lowest 95,000 and "you are #2"', JSON.stringify(la.data.me));
 check(lb.data.me?.rank === 1, 'Bravo sees "you are #1"');
-check(la.data.bidders === 2 && la.data.biddingMode === 'auction' && la.data.auction?.maxExtensions === 3, 'bidders 2, auction rules included');
+check(la.data.bidders === 2 && la.data.biddingMode === 'auction', 'bidders 2, auction mode');
+check(la.data.originalDeadlineAt === null && la.data.auction && Object.keys(la.data.auction).join() === 'minDecrementPct',
+  'supplier live view says nothing about extensions', JSON.stringify(la.data.auction));
 check(typeof la.data.serverNow === 'string' && Math.abs(new Date(la.data.serverNow) - Date.now()) < 120000, 'carries the server time', la.data.serverNow);
 for (const [who, r] of [['Alpha', la], ['Bravo', lb]]) check(![A.name, B.name].some(n => r.text.includes(n)), `${who}'s live view names no supplier`);
 await bid(A, 90000);
@@ -51,6 +53,7 @@ check(la2.data.me?.rank === 1 && la2.data.lowestTotal === 90000, 'after Alpha lo
 
 const m = await api(`/tenders/${id}/live`, { token: proc });
 check(m.status === 200 && m.data.lowestTotal === 90000 && m.data.bidders === 2 && Array.isArray(m.data.extensions) && !('me' in m.data), 'procurement: lowest, bidders, extensions list, no "me"');
+check(m.data.auction?.maxExtensions === 3 && m.data.auction?.windowMinutes === 5, 'procurement live view keeps the extension rules');
 check(![A.name, B.name].some(n => m.text.includes(n)), "procurement's live view names no supplier while live");
 check((await api(`/tenders/${id}/live`, { token: requester })).status === 403, 'requester cannot read the procurement live view (403)');
 check((await api(`/supplier/tenders/${id}/live`, { token: C.token })).status === 404, 'a supplier outside the category gets 404');

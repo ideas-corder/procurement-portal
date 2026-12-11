@@ -73,15 +73,12 @@ export default function SupplierTender() {
   const [formErr, setFormErr] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
 
-  // Live auction: poll the live view; reload the page when the auction closes,
-  // tell the bidder when the deadline moves.
+  // Live auction: poll the live view; reload the page when the auction closes.
+  // When the deadline moves the timer simply shows the new time – the bidder is
+  // never told that it was extended (user decision 2026-12-11).
   const isAuction = d?.tender.biddingMode === 'auction';
-  const [banner, setBanner] = useState<string | null>(null);
   const [liveKey, setLiveKey] = useState(0);
-  const { live, offset } = useLive(isAuction && id ? `/supplier/tenders/${id}/live?r=${liveKey}` : null, (kind, l) => {
-    if (kind === 'extended' && l.auction) {
-      setBanner(`Time extended by ${l.auction.extendByMinutes} min – a bid came in the last minutes (${l.auction.extensionsUsed} of ${l.auction.maxExtensions}).`);
-    }
+  const { live, offset } = useLive(isAuction && id ? `/supplier/tenders/${id}/live?r=${liveKey}` : null, (kind) => {
     if (kind === 'closed') { setLines(null); load(); }
   });
   // When the live deadline differs from the one on the page (an extension),
@@ -206,7 +203,7 @@ export default function SupplierTender() {
             <div className="card" data-bid-panel="">
               <div className="card-b">
                 {/* ── live auction: countdown, lowest bid, my position ── */}
-                {isAuction && live && <div style={{ marginBottom: 14 }}><AuctionLivePanel live={live} offset={offset} banner={banner} /></div>}
+                {isAuction && live && <div style={{ marginBottom: 14 }}><AuctionLivePanel live={live} offset={offset} /></div>}
 
                 {/* ── already bid: read-only (hidden while placing a lower auction bid) ── */}
                 {d.myBid && !lines && (

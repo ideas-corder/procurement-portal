@@ -73,11 +73,19 @@ check(/#1/.test(await p.textContent('[data-auction-rank]') ?? ''), 'Alpha lowers
 // Extension: deadline 3 minutes away, Bravo bids -> Alpha sees the banner.
 sql(`UPDATE proc.rfq SET created_at=now()-interval '2 days', issued_at=now()-interval '2 days', deadline_at=now()+interval '3 minutes' WHERE id='${id}'`);
 await p.waitForTimeout(6000);                      // a poll sees the new (short) deadline
+const clockMin = async () => { const [h, m] = (await p.textContent('[data-auction-countdown]')).split(':').map(Number); return h * 60 + m; };
+check(await clockMin() <= 3, 'timer shows under 3 minutes before the late bid');
 await apiBid(B, 93000);
-await p.waitForSelector('[data-auction-banner]', { timeout: 15000 }).catch(() => {});
-const banner = await p.locator('[data-auction-banner]').textContent().catch(() => '');
-check(/extended by 10 min/i.test(banner ?? ''), 'extension banner appears on Alpha\'s page', banner);
-check(/Extended 1 of 3/.test(await p.textContent('[data-auction-ext]')), 'shows "Extended 1 of 3"');
+// The timer simply jumps to the new deadline – no word about an extension (decision 2026-12-11).
+await p.waitForFunction(() => { const t = document.querySelector('[data-auction-countdown]')?.textContent ?? ''; const [h, m] = t.split(':').map(Number); return h * 60 + m >= 10; }, null, { timeout: 15000 }).catch(() => {});
+check(await clockMin() >= 10, 'after a late bid the timer quietly shows the new time', await p.textContent('[data-auction-countdown]'));
+// The tender facts on the left must follow too, or "closes 12:21" next to a timer for 12:31 would give it away.
+const panelClose = (await p.textContent('.al-sub')).match(/(\d{1,2}:\d{2}):\d{2}/)?.[1] ?? '?';
+await p.waitForFunction((hm) => (document.querySelector('[data-tender-info]')?.textContent ?? '').includes(hm), panelClose, { timeout: 15000 }).catch(() => {});
+check((await p.textContent('[data-tender-info]')).includes(panelClose), 'tender facts show the same (new) closing time as the timer', panelClose);
+const body = (await p.textContent('body')).toLowerCase();
+check(await p.locator('[data-auction-banner], [data-auction-ext]').count() === 0 && !/extend|extension|added time|\+\s?\d+\s?min/.test(body),
+  'bidder sees no "extended", no banner, no added-time text anywhere');
 await p.screenshot({ path: `${out}/au-supplier-extended.png` });
 
 // Close: deadline passes -> page switches to closed.
