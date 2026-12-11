@@ -99,11 +99,12 @@ export type ApiError = Error & {
 export async function uploadFile(
   path: string,
   file: File,
-  opts: { fileName?: string; contentType?: string; kind?: 'image' } = {},
+  opts: { fileName?: string; contentType?: string; kind?: 'image'; headers?: Record<string, string> } = {},
 ): Promise<any> {
   const headers: Record<string, string> = {
     'x-file-name': opts.fileName || file.name || 'upload.bin',
     'content-type': opts.contentType || file.type || 'application/octet-stream',
+    ...(opts.headers ?? {}),
     ...authHeader(),
   };
   if (opts.kind) headers['x-file-kind'] = opts.kind;
@@ -154,12 +155,17 @@ export async function uploadFile(
  * that turns a long procurement session into a slow one.
  */
 export async function downloadFile(attachmentId: string, fallbackName = 'attachment'): Promise<void> {
+  return downloadFrom(`/attachments/${attachmentId}/download`, fallbackName);
+}
+
+/** Same as downloadFile, for any authenticated file endpoint (e.g. an invoice PDF). */
+export async function downloadFrom(path: string, fallbackName = 'attachment'): Promise<void> {
   const TIMEOUT_MS = Number(process.env.NEXT_PUBLIC_API_TIMEOUT_MS || 20000);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(`${BASE}/attachments/${attachmentId}/download`, {
+    res = await fetch(`${BASE}${path}`, {
       headers: authHeader(),
       signal: ac.signal,
     });

@@ -26,10 +26,10 @@ import {
 // screen that was added to the sidebar and never registered (or registered twice,
 // which R2 covers), so it has to move when a screen is deliberately added.
 // Raising it without adding a screen would be the failure it is meant to catch.
-test('R1 the registry has all 38 registered screens', () => {
+test('R1 the registry has all 40 registered screens', () => {
   // 34 + the three tender screens (tenders, supplier-tenders, open-tenders)
   // + admin-users (audit C1 / PPAF-5: staff set-password links).
-  assert.equal(SCREENS.length, 38);
+  assert.equal(SCREENS.length, 40);
 });
 
 test('R2 screen ids are unique', () => {
@@ -233,4 +233,11 @@ test('R24 allowedScreenIds includes unrestricted screens for every role', () => 
       assert.ok(ids.includes(open as never), `${role} should see ${open}`);
     }
   }
+});
+
+test('R-perm view_invoices: finance/procurement/cfo/audit/admin yes, vendor/requester no', async () => {
+  const { hasPermission } = await import('../index');
+  for (const r of ['procurement', 'finance', 'cfo', 'audit', 'admin']) assert.ok(hasPermission(r, 'view_invoices'), r);
+  for (const r of ['vendor', 'requester', 'hod']) assert.ok(!hasPermission(r, 'view_invoices'), r);
+  assert.ok(!hasPermission('admin', 'no_such_perm'));
 });

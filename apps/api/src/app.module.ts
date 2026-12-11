@@ -23,6 +23,7 @@ import { VendorPortalModule } from './vendor-portal/vendor-portal.module';
 import { AwardModule } from './sourcing/award.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { TendersModule } from './tenders/tenders.module';
+import { InvoicesModule } from './invoices/invoices.module';
 import { AssistantModule } from './assistant/assistant.module';
 
 @Module({
@@ -43,6 +44,7 @@ import { AssistantModule } from './assistant/assistant.module';
     SupplierModule,
     NotificationsModule,
     TendersModule,
+    InvoicesModule,
     AssistantModule,
     OnboardingModule,
     // Must load before PrModule so the PR service can route off live config.

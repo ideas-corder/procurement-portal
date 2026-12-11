@@ -91,7 +91,9 @@ async function bootstrap() {
     // Both upload paths send these — the internal Receive Quotation attachment
     // (apps/web/lib/api.ts uploadFile) and the supplier portal's own quotation
     // upload (vendor-portal.controller.ts reads the same two headers).
-    allowedHeaders: ['content-type', 'authorization', 'x-file-name', 'x-file-kind'],
+    allowedHeaders: ['content-type', 'authorization', 'x-file-name', 'x-file-kind',
+      // Supplier invoice upload (F2): the PDF is the body, the fields ride in headers.
+      'x-po-number', 'x-invoice-number', 'x-invoice-amount'],
   });
 
   // Global filter: log every thrown error to disk.

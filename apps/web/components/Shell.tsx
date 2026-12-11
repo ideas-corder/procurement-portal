@@ -107,6 +107,8 @@ const ROUTES: Record<string, string> = {
   // The separate tender screens.
   tenders: '/tenders',
   'supplier-tenders': '/supplier/tenders',
+  'supplier-invoices': '/supplier/invoices',
+  invoices: '/invoices',
   'open-tenders': '/open-tenders',
 };
 

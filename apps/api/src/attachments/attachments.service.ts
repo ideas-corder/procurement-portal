@@ -161,18 +161,24 @@ export class AttachmentsService {
    * because a supplier session has no PR-scoped visibility.
    */
   async uploadToParent(
-    parentType: 'pr' | 'rfq', parentId: string,
+    parentType: 'pr' | 'rfq' | 'invoice', parentId: string,
     userId: string, role: string, costCenterIds: string[],
     req: any, filename: string, mimeType: string, declaredKind?: string,
+    /** Optional content check on the received bytes; a returned string is a 400. */
+    check?: (data: Buffer) => string | null,
   ): Promise<UploadResult> {
     const lim = await this.limits.get();
     const isImage = (declaredKind ?? '') === 'image' || String(mimeType).startsWith('image/');
     const maxBytes = isImage ? lim.imagePerFileBytes : lim.perFileBytes;
     const prId = parentId;
-    const dbCtx: any = { role, userId, costCenterIds, ...(parentType === 'rfq' ? { bypassRls: true } : {}) };
+    const dbCtx: any = { role, userId, costCenterIds, ...(parentType !== 'pr' ? { bypassRls: true } : {}) };
 
     const safe = StorageAdapter.safeName(filename);
     const data = await this.readBody(req, maxBytes);
+    if (check) {
+      const problem = check(data);
+      if (problem) throw new BadRequestException(problem);
+    }
 
     // A name collision means a REPLACE, not a second copy. Versioning is tracked
     // on the ATTACHMENT, independent of quote versioning, so replacing a file on
@@ -392,6 +398,29 @@ export class AttachmentsService {
     const abs = this.storage.absolute(String(row.object_key));
     return {
       stream: createReadStream(abs),
+      name: String(row.name),
+      mimeType: String(row.mime_type || 'application/octet-stream'),
+      size: Number(row.size_bytes),
+    };
+  }
+
+  /**
+   * Stream one stored file by attachment id. The CALLER owns the permission
+   * check (e.g. supplier invoices: the owning supplier, or view_invoices).
+   */
+  async openFile(attachmentId: string) {
+    const r = await this.db.query<any>(
+      `SELECT a.name, a.mime_type, a.size_bytes, f.object_key
+         FROM core.attachment_registry a
+         JOIN core.files f ON f.id = a.file_id
+        WHERE a.id = $1::uuid AND a.status <> 'VOID'`,
+      [attachmentId],
+      { bypassRls: true },
+    );
+    if (r.rows.length === 0) throw new NotFoundException('file not found');
+    const row = r.rows[0];
+    return {
+      stream: createReadStream(this.storage.absolute(String(row.object_key))),
       name: String(row.name),
       mimeType: String(row.mime_type || 'application/octet-stream'),
       size: Number(row.size_bytes),

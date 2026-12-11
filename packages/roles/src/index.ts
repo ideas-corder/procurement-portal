@@ -117,7 +117,9 @@ export type ScreenId =
   | 'settings' | 'acknowledge'
   | 'vendor-onboard-public' | 'login'
   // The separate tender screens (feature/open-tender).
-  | 'tenders' | 'supplier-tenders' | 'open-tenders';
+  | 'tenders' | 'supplier-tenders' | 'open-tenders'
+  // Supplier invoices (F2).
+  | 'supplier-invoices' | 'invoices';
 
 export type ScreenDef = {
   id: ScreenId;
@@ -195,12 +197,30 @@ export const SCREENS: ScreenDef[] = [
   // HOD step. ─────────────────────────────────────────────────────────────
   { id: 'tenders', label: 'Tenders', roles: 'procurement,cs', icon: 'i-inbox', section: 'Tenders' },
   { id: 'supplier-tenders', label: 'Tenders', roles: 'vendor', icon: 'i-inbox', section: 'Tenders' },
+  // Supplier invoices: a supplier uploads its own; staff with view_invoices read them.
+  { id: 'supplier-invoices', label: 'My invoices', roles: 'vendor', icon: 'i-doc', section: 'Tenders' },
+  { id: 'invoices', label: 'Supplier invoices', roles: 'procurement,finance,cfo,audit', icon: 'i-doc', section: 'Tenders' },
 
   // ── Public surfaces (full-screen, outside the app shell) ─────────────────
   { id: 'login', label: 'Login page', roles: 'all', icon: 'i-user', section: 'Public surfaces', fullScreen: true },
   { id: 'vendor-onboard-public', label: 'Vendor onboarding', roles: 'all', icon: 'i-truck', section: 'Public surfaces', fullScreen: true },
   { id: 'open-tenders', label: 'Public tender board', roles: 'all', icon: 'i-inbox', section: 'Public surfaces', fullScreen: true },
 ];
+
+/**
+ * Named permissions, each a role CSV like a screen's `roles`. Admin gets them
+ * through ROLE_ALIASES. Check with hasPermission(), never by comparing roles.
+ */
+export const PERMISSIONS = {
+  view_invoices: 'procurement,finance,cfo,audit',
+} as const;
+
+export type Permission = keyof typeof PERMISSIONS;
+
+export function hasPermission(role: string, perm: string): boolean {
+  const csv = (PERMISSIONS as Record<string, string>)[perm];
+  return csv ? roleAllowed(role, csv) : false;
+}
 
 export const NAV_SECTIONS: NavSection[] = ['Overview', 'Tenders', 'Walkthrough', 'Library', 'Public surfaces'];
 
