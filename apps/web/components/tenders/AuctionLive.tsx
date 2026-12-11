@@ -11,7 +11,8 @@ export type Live = {
   biddingMode: 'sealed' | 'auction'; bidders: number; lowestTotal: number | null;
   /** Staff get the extension rules; bidders get only minDecrementPct (they must not know the deadline can move). */
   auction: { windowMinutes?: number; extendByMinutes?: number; maxExtensions?: number; extensionsUsed?: number; minDecrementPct: number | null } | null;
-  me?: { total: number; rank: number | null } | null;
+  /** The bidder's own live total (supplier view only; no ranking is ever sent). */
+  me?: { total: number } | null;
   extensions?: Array<{ n: number; from: string; to: string; at: string }>;
 };
 
@@ -72,7 +73,6 @@ export function AuctionLivePanel({ live, offset, banner }: { live: Live; offset:
   // nothing that hints the deadline can move: no "extended", no banner, no rules.
   const staff = !!a && typeof a.maxExtensions === 'number';
   const inWindow = staff && live.accepting && ms <= (a!.windowMinutes ?? 0) * 60000;
-  const me = live.me;
   return (
     <div className="al-panel" data-auction-live="">
       <div className="al-head">
@@ -83,22 +83,16 @@ export function AuctionLivePanel({ live, offset, banner }: { live: Live; offset:
       <div className={`al-clock${inWindow ? ' hot' : ''}`} data-auction-countdown="">
         {live.accepting ? text : 'Closed'}
       </div>
-      <div className="al-sub">{live.accepting ? `Closes ${new Date(live.deadlineAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })}` : 'Bidding has ended'}</div>
+      {/* Bidders: the timer and the numbers only – no explanations (decision 2026-12-11). */}
+      {staff && <div className="al-sub">{live.accepting ? `Closes ${new Date(live.deadlineAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })}` : 'Bidding has ended'}</div>}
       <div className="al-grid">
-        <div className="al-cell"><div className="al-l">Lowest bid now</div><div className="al-v" data-auction-lowest="">{live.lowestTotal === null ? 'No bids yet' : money(live.lowestTotal, live.currency)}</div></div>
+        <div className="al-cell"><div className="al-l">Lowest bid</div><div className="al-v" data-auction-lowest="">{live.lowestTotal === null ? '—' : money(live.lowestTotal, live.currency)}</div></div>
         <div className="al-cell"><div className="al-l">Bidders</div><div className="al-v">{live.bidders}</div></div>
-        {me !== undefined && (
-          <div className={`al-cell al-me${me?.rank === 1 ? ' first' : ''}`}>
-            <div className="al-l">Your bid</div>
-            <div className="al-v" data-auction-me="">{me ? money(me.total, live.currency) : 'Not placed yet'}</div>
-            {me?.rank && <div className="al-rank" data-auction-rank="">{me.rank === 1 ? 'You are #1 – lowest' : `You are #${me.rank} of ${live.bidders}`}</div>}
-          </div>
-        )}
       </div>
-      {a && (
+      {staff && a && (
         <div className="al-rules">
-          {staff && <>A bid in the last {a.windowMinutes} min adds {a.extendByMinutes} min (at most {a.maxExtensions} time{a.maxExtensions === 1 ? '' : 's'}). Bidders are not told. </>}
-          Each new bid must be lower than {staff ? 'the bidder\'s' : 'your'} last{a.minDecrementPct ? ` by at least ${a.minDecrementPct}%` : ''}. Names are never shown.
+          A bid in the last {a.windowMinutes} min adds {a.extendByMinutes} min (at most {a.maxExtensions} time{a.maxExtensions === 1 ? '' : 's'}); bidders are not told.
+          {a.minDecrementPct ? ` Minimum drop per bid: ${a.minDecrementPct}%.` : ''}
         </div>
       )}
     </div>

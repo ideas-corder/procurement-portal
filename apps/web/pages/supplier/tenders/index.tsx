@@ -101,7 +101,6 @@ export default function SupplierTenders() {
       <section className="tp-hero compact">
         <div>
           <h1>Find a tender, send your best offer</h1>
-          <p>Open tenders in the categories you supply. One sealed bid per tender: attach your quotation and submit before the deadline.</p>
         </div>
         <div style={{ width: 200 }}><HeroArt /></div>
       </section>

@@ -61,10 +61,7 @@ export default function OpenTenders() {
         <div className="pb-hero-text">
           <span className="pb-eyebrow">PakBoxes procurement</span>
           <h1>Open tenders</h1>
-          <p>
-            See what we are buying, download the documents and send your best offer before the deadline.
-            Bids are sealed: no supplier sees another&apos;s price.
-          </p>
+          <p>See what we are buying and send your best offer before the deadline.</p>
           <div className="pb-hero-actions">
             <a href={ONBOARDING_URL} className="pb-btn pb-btn-amber">Register as a supplier</a>
             <a href="/?next=%2Fsupplier%2Ftenders" className="pb-btn pb-btn-ghost">Already registered? Sign in</a>

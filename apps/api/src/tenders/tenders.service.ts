@@ -540,18 +540,17 @@ export class TendersService {
                           JOIN core.categories c ON c.code = COALESCE(rl.category, pl.category)
                           JOIN core.vendor_categories vc ON vc.category_id = c.id AND vc.is_active
                          WHERE rl.rfq_id = $1::uuid AND vc.vendor_id = $2::uuid) AS in_category,
-                (SELECT x.total_amount || '|' || x.pos FROM (
-                   SELECT q.vendor_id, q.total_amount,
-                          row_number() OVER (ORDER BY q.total_amount ASC, q.submitted_at ASC) AS pos
-                     FROM proc.quotations q WHERE q.rfq_id = $1::uuid AND q.state = 'Submitted') x
-                  WHERE x.vendor_id = $2::uuid) AS me`,
+                -- My own live total only. No position: bidders are not told where
+                -- they rank (user decision 2026-12-11).
+                (SELECT q.total_amount FROM proc.quotations q
+                  WHERE q.rfq_id = $1::uuid AND q.vendor_id = $2::uuid AND q.state = 'Submitted'
+                  ORDER BY q.version DESC LIMIT 1) AS me`,
         [rfqId, user.vendorId], ctx,
       );
       const m = mine.rows[0] ?? {};
       const yes = (v: unknown) => v === true || v === 't';
       if (!yes(m.joined) && !yes(m.in_category)) throw new NotFoundException('tender not found');
-      const [total, pos] = m.me ? String(m.me).split('|').map(Number) : [null, null];
-      out.me = total === null ? null : { total, rank: isAuction ? pos : null };
+      out.me = m.me === null || m.me === undefined ? null : { total: Number(m.me) };
     } else {
       const ext = await this.db.query<any>(
         `SELECT n, old_deadline, new_deadline, created_at FROM proc.rfq_extensions WHERE rfq_id = $1::uuid ORDER BY n`,

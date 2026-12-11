@@ -1,4 +1,4 @@
-// Live auction, step 2 probe: the polled live view (no names, lowest, my rank).
+// Live auction, step 2 probe: the polled live view (no names, lowest, my own total – never a rank).
 //   node scripts/e2e_tender_auction_live.mjs     (API on :33001)
 import { spawnSync } from 'node:child_process';
 
@@ -40,8 +40,8 @@ check(before.status === 200 && before.data.bidders === 0 && before.data.lowestTo
 await bid(A, 100000); await bid(B, 95000);
 const la = await api(`/supplier/tenders/${id}/live`, { token: A.token });
 const lb = await api(`/supplier/tenders/${id}/live`, { token: B.token });
-check(la.data.lowestTotal === 95000 && la.data.me?.total === 100000 && la.data.me?.rank === 2, 'Alpha sees lowest 95,000 and "you are #2"', JSON.stringify(la.data.me));
-check(lb.data.me?.rank === 1, 'Bravo sees "you are #1"');
+check(la.data.lowestTotal === 95000 && la.data.me?.total === 100000, 'Alpha sees lowest 95,000 and its own 100,000', JSON.stringify(la.data.me));
+check(!('rank' in (la.data.me ?? {})) && !('rank' in (lb.data.me ?? {})), 'no rank is ever sent to a bidder (decision 2026-12-11)');
 check(la.data.bidders === 2 && la.data.biddingMode === 'auction', 'bidders 2, auction mode');
 check(la.data.originalDeadlineAt === null && la.data.auction && Object.keys(la.data.auction).join() === 'minDecrementPct',
   'supplier live view says nothing about extensions', JSON.stringify(la.data.auction));
@@ -49,7 +49,7 @@ check(typeof la.data.serverNow === 'string' && Math.abs(new Date(la.data.serverN
 for (const [who, r] of [['Alpha', la], ['Bravo', lb]]) check(![A.name, B.name].some(n => r.text.includes(n)), `${who}'s live view names no supplier`);
 await bid(A, 90000);
 const la2 = await api(`/supplier/tenders/${id}/live`, { token: A.token });
-check(la2.data.me?.rank === 1 && la2.data.lowestTotal === 90000, 'after Alpha lowers to 90,000 it is #1');
+check(la2.data.me?.total === 90000 && la2.data.lowestTotal === 90000, 'after Alpha lowers to 90,000 the lowest is 90,000');
 
 const m = await api(`/tenders/${id}/live`, { token: proc });
 check(m.status === 200 && m.data.lowestTotal === 90000 && m.data.bidders === 2 && Array.isArray(m.data.extensions) && !('me' in m.data), 'procurement: lowest, bidders, extensions list, no "me"');

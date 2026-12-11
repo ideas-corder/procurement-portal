@@ -42,10 +42,11 @@ type Detail = { tender: Tender; invitationId: string | null; eligible: boolean; 
 type FormLine = { lineNo: number; description: string; qty: number; uom: string; unitPrice: number | null };
 
 const OUTCOME: Record<string, { cls: string; label: string; note: string }> = {
+  // Short on purpose: the badge says it; a note only where there is a next step.
   Won: { cls: 'won', label: 'You won this tender', note: 'Procurement will contact you with the purchase order.' },
-  'Not selected': { cls: 'lost', label: 'Not selected', note: 'Another bid was selected this time. Thank you for bidding.' },
-  'Tender closed': { cls: 'closed', label: 'Bidding closed', note: 'Bids are being evaluated. The result appears here once it is final.' },
-  Submitted: { cls: 'draft', label: 'Bid submitted', note: 'Your bid is sealed until the deadline. It cannot be changed.' },
+  'Not selected': { cls: 'lost', label: 'Not selected', note: '' },
+  'Tender closed': { cls: 'closed', label: 'Bidding closed', note: 'Result pending.' },
+  Submitted: { cls: 'draft', label: 'Bid submitted', note: '' },
 };
 
 export default function SupplierTender() {
@@ -91,10 +92,6 @@ export default function SupplierTender() {
   const minPct = d?.tender.auction?.minDecrementPct ?? null;
   // With a minimum drop: at most this much. Without one: anything below myTotal.
   const ceiling = isAuction && myTotal !== null && minPct ? Math.floor(myTotal * (1 - minPct / 100) * 100) / 100 : null;
-  const bidTarget = isAuction && myTotal !== null
-    ? (ceiling !== null ? `Your new total must be ${money(ceiling, d?.tender.currency)} or less (${minPct}% below your current bid).`
-                        : `Your new total must be below your current bid of ${money(myTotal, d?.tender.currency)}.`)
-    : null;
 
   async function load() {
     try {
@@ -232,9 +229,7 @@ export default function SupplierTender() {
                     {d.myBid.documents.map(x => (
                       <div key={x.id} className="tp-doc" style={{ marginTop: 8 }}><Icon name="doc" color="var(--accent)" /><span className="tp-doc-name">{x.name}</span></div>
                     ))}
-                    {o && <p className="text-sm text-mute" style={{ marginTop: 10 }}>
-                      {isAuction && d.canBid ? 'You can still place a lower bid until the auction closes.' : o.note}
-                    </p>}
+                    {o?.note && !(isAuction && d.canBid) && <p className="text-sm text-mute" style={{ marginTop: 10 }}>{o.note}</p>}
                     {isAuction && d.canBid && (
                       <button className="btn primary" style={{ width: '100%', justifyContent: 'center', marginTop: 10 }} onClick={prepare}
                               disabled={busy === 'prepare'} data-lower-bid="">
@@ -248,30 +243,25 @@ export default function SupplierTender() {
                 {/* ── can bid ── */}
                 {!d.myBid && d.canBid && !lines && (
                   <div>
-                    <div className="text-sm text-mute">Bidding closes in</div>
-                    <div className="tp-countdown">{timeLeft(t.deadlineAt).replace(' left', '')}</div>
-                    <div className="text-sm text-mute" style={{ marginBottom: 14 }}>{fmtDate(t.deadlineAt)}</div>
+                    {/* An auction's timer is in the live panel above. */}
+                    {!isAuction && (<>
+                      <div className="text-sm text-mute">Bidding closes in</div>
+                      <div className="tp-countdown">{timeLeft(t.deadlineAt).replace(' left', '')}</div>
+                      <div className="text-sm text-mute" style={{ marginBottom: 14 }}>{fmtDate(t.deadlineAt)}</div>
+                    </>)}
                     {formErr && <div className="alert danger">{formErr}</div>}
                     <button className="btn primary" style={{ width: '100%', justifyContent: 'center' }} onClick={prepare}
                             disabled={busy === 'prepare'} data-prepare-bid="">
-                      {busy === 'prepare' ? 'Opening…' : 'Prepare my bid'}
+                      {busy === 'prepare' ? 'Opening…' : isAuction ? 'Place a bid' : 'Prepare my bid'}
                     </button>
-                    <ul className="text-sm text-mute" style={{ marginTop: 12, paddingLeft: 18, lineHeight: 1.7 }}>
-                      {isAuction ? (<>
-                        <li>Live auction: you can lower your bid as often as you like until it closes.</li>
-                        <li>Everyone sees the lowest bid, never who placed it.</li>
-                      </>) : (<>
-                        <li>Your bid is sealed: nobody sees it before the deadline.</li>
-                        <li>You can bid once. A submitted bid cannot be changed.</li>
-                      </>)}
-                    </ul>
+                    {/* Sealed: the one rule a bidder must know before bidding. */}
+                    {!isAuction && <p className="text-sm text-mute" style={{ marginTop: 10 }}>One bid only. It cannot be changed after you submit.</p>}
                   </div>
                 )}
 
                 {d.canBid && lines && (!d.myBid || isAuction) && (
                   <div data-bid-form="">
-                    <h3 style={{ fontSize: 16, fontWeight: 800, color: 'var(--navy)', marginBottom: 10 }}>{d.myBid ? 'Your lower bid' : 'Your bid'}</h3>
-                    {bidTarget && <div className="alert info" data-bid-target="">{bidTarget}</div>}
+                    <h3 style={{ fontSize: 16, fontWeight: 800, color: 'var(--navy)', marginBottom: 10 }}>{d.myBid ? 'New bid' : 'Your bid'}</h3>
                     {formErr && <div className="alert danger">{formErr}</div>}
                     {lines.map((l, i) => (
                       <label key={l.lineNo} className="field" style={{ marginBottom: 10 }}>
@@ -287,7 +277,9 @@ export default function SupplierTender() {
                     <div className="tp-fact" style={{ marginBottom: 12 }}>
                       <div className="tp-fact-l">Total</div>
                       <div className="tp-fact-v" data-bid-total="">{total === null ? 'Enter every unit price' : money(total, t.currency)}</div>
-                      {tooHigh && <div className="text-sm" style={{ color: 'var(--danger)', marginTop: 4 }} data-bid-too-high="">Lower your prices: this is not below your current bid{ceiling !== null ? ` by ${minPct}%` : ''}.</div>}
+                      {tooHigh && <div className="text-sm" style={{ color: 'var(--danger)', marginTop: 4 }} data-bid-too-high="">
+                        {ceiling !== null ? `Must be ${money(ceiling, t.currency)} or less.` : `Must be below ${money(myTotal, t.currency)}.`}
+                      </div>}
                     </div>
                     <div className="field-row">
                       <label className="field"><span className="lbl">Delivery by</span>
@@ -333,7 +325,7 @@ export default function SupplierTender() {
                     </button>
                     {d.myBid && (
                       <button className="btn ghost" style={{ width: '100%', justifyContent: 'center', marginTop: 6 }} onClick={() => { setLines(null); setFormErr(null); }}>
-                        Cancel – keep my current bid
+                        Cancel
                       </button>
                     )}
                   </div>
@@ -369,9 +361,7 @@ export default function SupplierTender() {
             <div className="text-sm" style={{ marginBottom: 12 }}>
               Delivery by <b>{longDate(terms.deliveryBy)}</b> ({plural(leadDays ?? 0, 'day')}) · warranty until <b>{longDate(terms.warrantyUntil)}</b> ({plural(warrantyMo ?? 0, 'month')}) · payment by <b>{longDate(terms.paymentBy)}</b> ({plural(payDays ?? 0, 'day')}){doc ? ` · document: ${doc.name}` : ' · no document attached'}
             </div>
-            {isAuction
-              ? <div className="alert info"><div><b>Live auction.</b> You can place a lower bid again until the auction closes. A bid cannot be raised or withdrawn.</div></div>
-              : <div className="alert warn"><div><b>This bid is final.</b> Once submitted it cannot be changed or withdrawn.</div></div>}
+            {!isAuction && <div className="alert warn"><div><b>This bid is final.</b> It cannot be changed or withdrawn.</div></div>}
             <div className="btn-row">
               <button className="btn primary" onClick={submit} disabled={busy === 'submit'} data-submit-bid="">
                 {busy === 'submit' ? 'Submitting…' : isAuction ? 'Yes, place my bid' : 'Yes, submit my bid'}

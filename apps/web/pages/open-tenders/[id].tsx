@@ -55,11 +55,6 @@ export default function OpenTender() {
                         </a>
                       </>
                     )}
-                    <ul className="text-sm text-mute" style={{ marginTop: 14, paddingLeft: 18, lineHeight: 1.7 }}>
-                      <li>Only registered suppliers in this category can bid.</li>
-                      <li>Bids are sealed until the deadline.</li>
-                      <li>One bid per supplier, and it is final.</li>
-                    </ul>
                   </>
                 ) : (
                   <div style={{ textAlign: 'center' }}>
