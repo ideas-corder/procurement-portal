@@ -1,5 +1,6 @@
 // Audit A1 probe: a NUL character can no longer reach psql.
 //   node scripts/probe_a1_nul.mjs        (API on :33001, dist built by `npm run test:api` / api:build)
+import './lib/not-on-server.mjs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { DbService } = require('../apps/api/dist/db/db.service.js');

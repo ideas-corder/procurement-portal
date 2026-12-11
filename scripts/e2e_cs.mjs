@@ -19,6 +19,7 @@
 //      only while no governance stage existed in the database.
 //   8. Compliance is never a fabricated pass (D5).
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'child_process';
 import { quoteBody } from './_quote_helpers.mjs';
 import { issueWithRoster } from './_rfq_roster.mjs';

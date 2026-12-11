@@ -6,6 +6,7 @@
 //
 // Requires: Postgres on 55432 and the API on 33001, both with the rebuilt code.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';
 
 // Minimal psql bridge, used only to prove the per-PR snapshot row really landed.

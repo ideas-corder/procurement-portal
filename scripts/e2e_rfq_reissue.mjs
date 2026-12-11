@@ -26,6 +26,7 @@
 //      (rfq_reissue_stamp_consistent: count>0 <=> last_reissued_at NOT NULL),
 //      asserted here against the live rows rather than trusted.
 
+import './lib/not-on-server.mjs';
 import { execFileSync } from 'child_process';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

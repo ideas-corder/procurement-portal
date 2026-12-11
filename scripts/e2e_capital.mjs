@@ -8,6 +8,7 @@
 // every line must be classified, and every line must carry all 4 mandatory D365
 // dimensions — plus the Capex/Opex split and the derived routing key.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';
 const IT_ITEM  = '55555555-5555-5555-5555-555555555503';
 const ACC_ITEM = '55555555-5555-5555-5555-555555555501';

@@ -9,6 +9,7 @@
 // children, one routed to IN_IT_REVIEW (IT Manager) and one to IN_WAREHOUSE
 // (Store In-charge), with the parent parked and its split metadata recorded.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';
 
 const IT_ITEM   = '55555555-5555-5555-5555-555555555503'; // Dell Latitude 5550 Laptop  (IT_HARDWARE)

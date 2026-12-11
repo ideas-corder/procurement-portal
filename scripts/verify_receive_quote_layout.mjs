@@ -33,6 +33,7 @@
 // Same trap as a static guard test that cannot see the code it guards: the
 // failure mode is a confident report about something never measured.
 
+import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { writeFileSync } from 'node:fs';
 

@@ -23,6 +23,7 @@
 // a later check crashed is worse than no harness.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import './lib/not-on-server.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 

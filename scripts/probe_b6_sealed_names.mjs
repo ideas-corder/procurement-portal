@@ -1,5 +1,6 @@
 // Audit B6 probe: while a tender is sealed, no buyer-side payload names a bidder.
 //   node scripts/probe_b6_sealed_names.mjs     (API on :33001)   read-only
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API || 'http://localhost:33001';

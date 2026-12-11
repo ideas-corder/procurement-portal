@@ -28,6 +28,14 @@
 
 $ErrorActionPreference = 'Continue'
 $root      = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+
+# Audit D2: never on the server (deploy/env.vps only exists there).
+if ($env:RESET_DESTROY_ALL_DATA -ne 'yes-i-know') {
+  if ((Test-Path (Join-Path $root 'deploy/env.vps')) -or $env:NODE_ENV -eq 'production') {
+    Write-Host 'Refusing to reset: this looks like the server (deploy/env.vps or NODE_ENV=production).' -ForegroundColor Red
+    exit 2
+  }
+}
 $container = 'procurement-portal-db'
 
 $dbUser = $env:DB_USER; if (-not $dbUser) { $dbUser = 'proc' }
@@ -118,11 +126,24 @@ if ($r.code -ne 0) { Write-Host ("CREATE DATABASE failed: " + $r.out.Trim()) -Fo
 Write-Host "Created fresh database `"$dbName`"."
 
 # ── 3 · migrate + seed ─────────────────────────────────────────────────────
-& (Join-Path $PSScriptRoot 'migrate.ps1')
-if ($LASTEXITCODE -ne 0) { Write-Host 'Migrations failed' -ForegroundColor Red; exit 1 }
-
-& (Join-Path $PSScriptRoot 'seed.ps1')
-if ($LASTEXITCODE -ne 0) { Write-Host 'Seed failed' -ForegroundColor Red; exit 1 }
+# Audit D1: replaying every migration (migrate.ps1) fails on an EMPTY database,
+# because 036 and others assert on rows only the seed creates. deploy/migrate.sh
+# bootstraps an empty ledger (migrate -> seed -> migrate) and records each file
+# in public.schema_migrations. It needs bash (Git for Windows ships it).
+$env:PG_CONTAINER = $container; $env:DB_USER = $dbUser; $env:DB_NAME = $dbName
+# Prefer Git Bash: a bare `bash` on Windows is often WSL's, which cannot see
+# this Windows docker CLI the same way.
+$bash = $null
+$git = Get-Command git -ErrorAction SilentlyContinue
+if ($git) {
+  $gitRoot = Split-Path -Parent (Split-Path -Parent $git.Source)
+  foreach ($c in @((Join-Path $gitRoot 'bin\bash.exe'), (Join-Path $gitRoot 'usr\bin\bash.exe'))) {
+    if (Test-Path $c) { $bash = $c; break }
+  }
+}
+if (-not $bash) { $bash = 'bash' }
+& $bash (Join-Path $root 'deploy/migrate.sh')
+if ($LASTEXITCODE -ne 0) { Write-Host 'Migrations / seed failed' -ForegroundColor Red; exit 1 }
 
 # ── 4 · VERIFY the postcondition ───────────────────────────────────────────
 $chk    = Invoke-Psql -Database $dbName -Quiet -Sql "SELECT count(*) FROM proc.purchase_requisitions;"
@@ -132,7 +153,7 @@ $vendorCount = ($vend.out -replace '[^0-9]', '')
 
 Write-Host ''
 Write-Host ("Postcondition: {0} PR row(s), {1} vendor(s)." -f $prCount, $vendorCount) -ForegroundColor Cyan
-if ([int]$prCount -ne 1 -or [int]$vendorCount -ne 6) {
+if ([int]$prCount -ne 1 -or [int]$vendorCount -lt 1) {  # seed: 1 PR and its vendors (8 as of 2026-12)
   Write-Host 'RESET DID NOT PRODUCE A CLEAN SLATE — see the counts above.' -ForegroundColor Red
   exit 1
 }

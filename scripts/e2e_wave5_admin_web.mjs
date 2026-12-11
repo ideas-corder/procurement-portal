@@ -23,6 +23,7 @@
 //      Track B API, and the settings threshold it displays is the number the
 //      routing engine reads.
 
+import './lib/not-on-server.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 

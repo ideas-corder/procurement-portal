@@ -15,6 +15,7 @@
 //   4. core.users records a department, and routing follows from it.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import './lib/not-on-server.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 

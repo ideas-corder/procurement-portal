@@ -4,6 +4,7 @@
 //   node scripts/probe_b2_attachments.mjs     (API on :33001)
 //
 // Creates one supplier and one tender (test data, like the e2e scripts).
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API || 'http://localhost:33001';

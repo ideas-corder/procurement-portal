@@ -9,6 +9,7 @@
 // Needs the `playwright` package (like the other verify_*_ui scripts). If the
 // installed browser build differs from the package's, point PW_CHROMIUM at a
 // chrome.exe.
+import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';

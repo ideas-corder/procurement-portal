@@ -26,6 +26,7 @@
 // Setup: vendor1/vendor2@example.com are mapped to IT_HARDWARE in the LOCAL
 // database for the run and the mapping is restored on exit.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

@@ -1,5 +1,6 @@
 // Wave 2 step 3 — GET /pr/:id/sourcing.
 //
+import './lib/not-on-server.mjs';
 import { quoteBody } from './_quote_helpers.mjs';
 
 //   node scripts/e2e_sourcing_card.mjs

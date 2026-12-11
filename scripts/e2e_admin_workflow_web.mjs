@@ -9,6 +9,7 @@
 //
 // Requires: the web app on 33002.
 
+import './lib/not-on-server.mjs';
 import { readFileSync } from 'node:fs';
 
 const WEB = process.env.WEB_BASE || 'http://127.0.0.1:33002';

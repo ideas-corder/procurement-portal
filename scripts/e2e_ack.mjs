@@ -8,6 +8,7 @@
 // prototype emails a `#ack=<token>` link that is followed from a mail client,
 // usually logged out. The token is the credential.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';
 const IT_ITEM = '55555555-5555-5555-5555-555555555503';
 

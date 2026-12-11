@@ -12,6 +12,7 @@
 // disposition used to be written before any check existed, so a caller who was
 // about to be 403'd had already rewritten the PR's lines.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';
 
 async function api(path, { method = 'GET', token, body } = {}) {

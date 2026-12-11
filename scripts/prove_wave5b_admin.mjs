@@ -29,6 +29,7 @@
 // EVERY mutation is restored in a finally block, so a failed run leaves the live
 // database as it found it.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 

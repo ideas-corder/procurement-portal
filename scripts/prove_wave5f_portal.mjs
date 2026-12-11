@@ -35,6 +35,7 @@
 // EVERY MUTATION IS RESTORED IN `finally`. Audit rows cannot be restored — that
 // is rule 5 working — and the count is reported rather than hidden.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, unlinkSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';

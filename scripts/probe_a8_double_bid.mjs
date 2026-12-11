@@ -4,6 +4,7 @@
 //   node scripts/probe_a8_double_bid.mjs     (API on :33001)
 //
 // Creates one supplier and ROUNDS tenders (test data, like the e2e scripts).
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

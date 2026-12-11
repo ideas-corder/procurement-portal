@@ -14,6 +14,7 @@
 //   5. The roster is editable after issue (POST /rfq/:id/invite), and
 //      UNIQUE(rfq_id, vendor_id) makes a double-invite an error, not a no-op.
 
+import './lib/not-on-server.mjs';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
 

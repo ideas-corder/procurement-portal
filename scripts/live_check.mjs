@@ -6,6 +6,7 @@
 // draft of this file "failed" 9 endpoints that exist perfectly well under
 // different paths, which is exactly how a verification script starts
 // reporting fiction.
+import './lib/not-on-server.mjs';
 const BASE = 'http://127.0.0.1:33001';
 
 const EMAILS = {

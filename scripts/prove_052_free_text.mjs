@@ -19,6 +19,7 @@
 //
 // Cleanup removes every probe PR it creates, so a run leaves no residue.
 
+import './lib/not-on-server.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 

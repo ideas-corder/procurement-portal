@@ -4,6 +4,7 @@
 //
 // Read-only. Uses the newest PR that has a comparative statement, quotes and
 // files; expectations are derived from that PR's requester and department.
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API || 'http://localhost:33001';

@@ -16,6 +16,7 @@
 //      is unchanged.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import './lib/not-on-server.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { LIGHT_ITEM_CATEGORY_IDS } from '../packages/workflow-engine/dist/index.js';

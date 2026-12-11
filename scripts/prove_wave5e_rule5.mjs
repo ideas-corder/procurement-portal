@@ -32,6 +32,7 @@
 //   behind. That is the feature working, not leakage. The number it added is
 //   reported at the end.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, statSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';

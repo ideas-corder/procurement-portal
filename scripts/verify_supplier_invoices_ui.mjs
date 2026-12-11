@@ -10,6 +10,7 @@
 //
 // Each run creates one real supplier (vendors cannot be deleted by design).
 // Needs the `playwright` package; PW_CHROMIUM may point at a chrome.exe.
+import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { tmpdir } from 'node:os';
 import { writeFileSync } from 'node:fs';

@@ -1,5 +1,6 @@
 // Live auction, step 2 probe: the polled live view (no names, lowest, my own total – never a rank).
 //   node scripts/e2e_tender_auction_live.mjs     (API on :33001)
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API || 'http://127.0.0.1:33001';

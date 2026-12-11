@@ -15,6 +15,7 @@
 // Setup note: the demo vendors (vendor1/vendor2@example.com) are mapped to the
 // IT_HARDWARE category in the LOCAL database, so they are eligible to bid.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

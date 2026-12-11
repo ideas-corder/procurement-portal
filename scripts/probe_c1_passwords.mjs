@@ -4,6 +4,7 @@
 // Works on a NEW test staff account (never the seeded ones – the e2e scripts sign
 // in as those with "demo"). Also starts the compiled API on :33098 / :33097 with
 // NODE_ENV=production to prove the production behaviour.
+import './lib/not-on-server.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 

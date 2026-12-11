@@ -21,6 +21,7 @@
 // Rule 5 and are reported, not rewound.
 // --------------------------------------------------------------------------
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';

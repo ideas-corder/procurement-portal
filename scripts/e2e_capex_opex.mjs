@@ -30,6 +30,7 @@
 //   6. The class reaches the D365 payload, and a capital line carries its
 //      depreciation period.
 
+import './lib/not-on-server.mjs';
 import { quoteBody } from './_quote_helpers.mjs';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

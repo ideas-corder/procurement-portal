@@ -6,6 +6,7 @@
 //
 // Each run creates two real suppliers (vendors cannot be deleted by design).
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

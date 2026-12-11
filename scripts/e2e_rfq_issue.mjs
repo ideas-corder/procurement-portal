@@ -21,6 +21,7 @@
 //      the same set — a preview that disagrees with the send is worse than none,
 //   5. each invited vendor gets exactly one outbox row + one .eml on disk.
 
+import './lib/not-on-server.mjs';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 

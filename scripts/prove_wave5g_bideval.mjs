@@ -25,6 +25,7 @@
 // is Rule 5 working — and the count is reported rather than hidden.
 // ═══════════════════════════════════════════════════════════════════════════
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, unlinkSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

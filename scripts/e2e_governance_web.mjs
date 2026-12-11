@@ -17,6 +17,7 @@
 //   5. F1 and F2 survive the trip to the browser: an undetermined risk class
 //      shows as an em-dash, and a skipped pack document shows no hash.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'child_process';
 import { quoteBody } from './_quote_helpers.mjs';
 import { readFileSync, existsSync } from 'fs';

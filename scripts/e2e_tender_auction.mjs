@@ -1,6 +1,7 @@
 // Live auction, step 1 probe: settings, lower-bid rule, auto-extend (max N), closing.
 //   node scripts/e2e_tender_auction.mjs     (API on :33001)
 // Creates two suppliers and two tenders (test data, like the e2e scripts).
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API || 'http://127.0.0.1:33001';

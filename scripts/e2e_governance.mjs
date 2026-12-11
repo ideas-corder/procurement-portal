@@ -19,6 +19,7 @@
 //      the two skipped documents carry no hash at all (F2).
 //   8. The auto-complete demo helper is refused unless DEMO_HELPERS=1 (F3).
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'child_process';
 import { quoteBody } from './_quote_helpers.mjs';
 import { issueWithRoster } from './_rfq_roster.mjs';

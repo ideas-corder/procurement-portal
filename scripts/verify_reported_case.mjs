@@ -48,6 +48,7 @@
 // testing, and erasing it would be the one thing an audit log exists to
 // prevent.
 
+import './lib/not-on-server.mjs';
 const BASE = process.env.API_BASE || 'http://127.0.0.1:33001';
 const PR_ID = '5b22df2b-90b4-44c4-9df9-ed7e43c6d286';
 const CS_ID = '1709bbbd-7fc5-46bb-a904-92c1295d4513';

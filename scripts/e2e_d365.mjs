@@ -13,6 +13,7 @@
 //   5. Status advances ONLY on an observed sync. There is no timer.
 //   6. attempt_no is capped at 5 by the schema; a dead letter is terminal.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'child_process';
 import { issueWithRoster } from './_rfq_roster.mjs';
 import { quoteBody } from './_quote_helpers.mjs';

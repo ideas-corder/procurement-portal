@@ -4,6 +4,7 @@
 // with a column that silently fails to render is the failure mode that a
 // JSON-level assertion cannot see.
 
+import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

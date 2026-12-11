@@ -29,6 +29,13 @@
 //
 // EVERY mutation is restored in a finally block.
 
+import './lib/not-on-server.mjs';
+// Audit D2: this proof DELETES every core.files row of the local bucket (all
+// uploaded documents' metadata). Never run it by accident, even on a dev box.
+if (process.env.PROVE_WIPES_FILES !== 'yes') {
+  console.error('prove_wave5e_attachments deletes ALL file rows in the local bucket. Set PROVE_WIPES_FILES=yes to run it.');
+  process.exit(2);
+}
 import { spawnSync } from 'node:child_process';
 import { existsSync, statSync, unlinkSync, readFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';

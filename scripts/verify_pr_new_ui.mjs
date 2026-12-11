@@ -11,6 +11,7 @@
 //
 // Screenshots land in E:\Procurement Application\verify_shots\.
 
+import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { mkdirSync } from 'node:fs';
 

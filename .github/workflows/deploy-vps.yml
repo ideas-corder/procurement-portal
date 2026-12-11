@@ -16,11 +16,22 @@ name: Deploy to VPS
 #   VPS_USER         e.g. deploy
 #   VPS_SSH_KEY      private key, no passphrase
 #   VPS_APP_DIR      e.g. /home/deploy/procurement-portal
+# Recommended (audit D3):
+#   VPS_KNOWN_HOSTS  the server's host key line(s), so the SSH connection is
+#                    pinned. Get it ON the server (or from the provider) with:
+#                      ssh-keyscan -H localhost   (then replace localhost with
+#                      the public IP/host), and verify the fingerprint before
+#                      saving. Without it the key is trusted on first use and
+#                      a warning is shown.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
+# Audit D3: the job only reads the repo; the token gets nothing else.
+permissions:
+  contents: read
 
 concurrency:
   # One deploy at a time. Without this, two rapid pushes can interleave and leave
@@ -69,15 +80,28 @@ jobs:
 
       - name: Write SSH key
         if: steps.vps.outputs.ready == 'true'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
           mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
           # The key is a secret: never leave it group/world readable.
           chmod 600 ~/.ssh/deploy_key
-          # Pin the host key rather than disabling the check. Replace the
-          # placeholder below with the real fingerprint from the first connect:
-          #   ssh-keyscan -p 22 <VPS_HOST>   (then compare with the provider's)
-          ssh-keyscan -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+          # Pin the server's host key (audit D3). With VPS_KNOWN_HOSTS set, a
+          # different key (a spoofed server) makes ssh refuse to connect.
+          if [ -n "$VPS_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            echo "StrictHostKeyChecking yes" > ~/.ssh/config
+            echo "Host key pinned from VPS_KNOWN_HOSTS."
+          else
+            ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+            echo "StrictHostKeyChecking accept-new" > ~/.ssh/config
+            echo "::warning title=SSH host key not pinned::Add the VPS_KNOWN_HOSTS secret so deploys only connect to the real server."
+          fi
+          chmod 600 ~/.ssh/config ~/.ssh/known_hosts
           echo "SSH key written."
 
       - name: Deploy
@@ -94,7 +118,6 @@ jobs:
           VPS_APP_DIR: ${{ secrets.VPS_APP_DIR }}
         run: |
           ssh -i ~/.ssh/deploy_key \
-              -o StrictHostKeyChecking=accept-new \
               "${VPS_USER}@${VPS_HOST}" \
               "cd '${VPS_APP_DIR}' && DEPLOY_TAG=\${GIT_SHA:0:7} ./deploy/deploy.sh"
         # Fail the workflow if the remote script exits non-zero.
@@ -147,7 +170,7 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_APP_DIR: ${{ secrets.VPS_APP_DIR }}
         run: |
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
+          ssh -i ~/.ssh/deploy_key \
               "${VPS_USER}@${VPS_HOST}" \
               "cd '${VPS_APP_DIR}' && \
                docker compose -f docker-compose.vps.yml --env-file deploy/env.vps \

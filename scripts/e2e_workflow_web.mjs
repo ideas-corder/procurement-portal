@@ -11,6 +11,7 @@
 //
 // Requires: Postgres on 55432 and the API on 33001, both rebuilt.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';
 const { spawnSync } = await import('node:child_process');
 const { createRequire } = await import('node:module');

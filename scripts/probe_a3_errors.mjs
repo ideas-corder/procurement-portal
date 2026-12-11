@@ -1,5 +1,6 @@
 // Audit A3 probe: a failing request no longer sends SQL or session data to the client.
 //   node scripts/probe_a3_errors.mjs     (API on :33001)
+import './lib/not-on-server.mjs';
 import { readFileSync } from 'node:fs';
 
 const API = process.env.API || 'http://localhost:33001';

@@ -14,6 +14,7 @@
 //   6. block a second RFQ or tender on the same PR (one live sourcing per PR),
 //   7. leave invited RFQs untouched: every pre-076 row is still 'invited'.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

@@ -1,6 +1,7 @@
 // Audit B4 probe: procurement cannot withdraw a tender bid, must give a reason,
 // and a withdrawal leaves an audit row with that reason.
 //   node scripts/probe_b4_withdraw.mjs     (API on :33001; run e2e_quotations.mjs first for the audit check)
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API || 'http://localhost:33001';

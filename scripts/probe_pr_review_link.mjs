@@ -5,6 +5,7 @@
 // from, evaluate the two gates the page now uses, and confirm the shipped JS
 // bundle carries them. Exits non-zero on any failure.
 
+import './lib/not-on-server.mjs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { canSeeScreen, roleAllowed, screenById } = require('../packages/roles/dist/index.js');

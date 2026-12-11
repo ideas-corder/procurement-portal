@@ -32,6 +32,7 @@
 // the assertions below are RELATIVE wherever an absolute value would depend on
 // what a previous run left behind.
 
+import './lib/not-on-server.mjs';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';

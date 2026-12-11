@@ -11,6 +11,7 @@
 // nobody. A green API with a dialog that still says "Issue RFQ" on a PR that
 // already has an RFQ is the exact regression worth catching.
 
+import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { execFileSync } from 'child_process';
 

@@ -16,6 +16,7 @@
 //   * the received threshold is read from configuration, never hardcoded, so
 //     the Expired / Received split follows the setting rather than a literal.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';
 
 async function api(path, { method = 'GET', token, body } = {}) {

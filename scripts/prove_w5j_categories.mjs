@@ -28,6 +28,7 @@
 // the PR total — is proven end to end in scripts/prove_052_free_text.mjs.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import './lib/not-on-server.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { LIGHT_ITEM_CATEGORIES, LIGHT_ITEM_CATEGORY_IDS } from '../packages/workflow-engine/dist/index.js';

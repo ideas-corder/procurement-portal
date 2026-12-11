@@ -31,6 +31,7 @@
 // is open, has >=2 lines, and still has a vendor with no live quote, so the run
 // is repeatable and never depends on screen ordering.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

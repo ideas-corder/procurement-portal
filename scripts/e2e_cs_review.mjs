@@ -28,6 +28,7 @@
 //    nothing; asserting it here means a future edit that quietly repoints
 //    `procurement` or renumbers `ready_for_cs` fails this suite.
 
+import './lib/not-on-server.mjs';
 import { quoteBody } from './_quote_helpers.mjs';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

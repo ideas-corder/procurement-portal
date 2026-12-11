@@ -8,6 +8,7 @@
 // `pr-review` return the shape those screens bind to, including the B1 split
 // feeding the approvals queue.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';
 const IT_ITEM  = '55555555-5555-5555-5555-555555555503';
 const ACC_ITEM = '55555555-5555-5555-5555-555555555501';

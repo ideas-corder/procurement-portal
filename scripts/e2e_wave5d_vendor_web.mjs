@@ -20,6 +20,7 @@
 // `next start` every such assertion 404s while the page still returns 200 — a
 // naming difference that reads as "these screens are missing".
 
+import './lib/not-on-server.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 

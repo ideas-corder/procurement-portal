@@ -17,6 +17,7 @@
 // Also covered: the Q2 no-sealing guarantee, the Q1 vocabulary mapping, the
 // per-line math, and the rfq_lines FK that made step 1's omission fatal.
 
+import './lib/not-on-server.mjs';
 import { execFileSync } from 'child_process';
 import { quoteBody } from './_quote_helpers.mjs';
 

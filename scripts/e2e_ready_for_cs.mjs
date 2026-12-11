@@ -26,6 +26,7 @@
 // sees 'Closed' where it used to require 'Open'. If that widening is wrong the
 // award silently no-ops, so it is asserted rather than assumed.
 
+import './lib/not-on-server.mjs';
 import { quoteBody } from './_quote_helpers.mjs';
 import { execFileSync } from 'node:child_process';
 

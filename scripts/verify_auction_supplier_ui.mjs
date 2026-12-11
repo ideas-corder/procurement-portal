@@ -1,6 +1,7 @@
 // Live auction step 3: the supplier page, end to end in a browser.
 //   PW_CHROMIUM=<chrome.exe> node scripts/verify_auction_supplier_ui.mjs <screenshot dir>
 // (needs the playwright package, like verify_tender_portal_ui.mjs)
+import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { spawnSync } from 'node:child_process';
 const API = 'http://127.0.0.1:33001', WEB = 'http://localhost:33002';

@@ -4,6 +4,7 @@
 // Logged-in path: creates one supplier and one tender (test data, like the e2e scripts).
 // Token path: borrows one open invitation's token hash and restores it in `finally`;
 // the request is refused, so nothing is written there.
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 

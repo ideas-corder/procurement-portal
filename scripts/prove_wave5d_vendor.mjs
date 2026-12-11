@@ -36,6 +36,7 @@
 // EVERY mutation is restored in a finally block, so a failed run leaves the live
 // database as it found it.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

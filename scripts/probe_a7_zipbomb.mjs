@@ -5,6 +5,7 @@
 // Borrows ONE open, unsubmitted invitation: its token hash is swapped for a
 // known test token and restored in `finally`. No quotation is created (the
 // bomb never parses).
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';

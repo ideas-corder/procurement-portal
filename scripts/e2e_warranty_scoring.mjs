@@ -25,6 +25,7 @@
 // A regression that quietly restored the header-only read would put the two
 // back on the same score — and this would notice, rather than pass.
 
+import './lib/not-on-server.mjs';
 import { quoteBody } from './_quote_helpers.mjs';
 
 const API = process.env.API_BASE || 'http://127.0.0.1:33001';

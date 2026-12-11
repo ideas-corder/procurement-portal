@@ -31,6 +31,7 @@
 // The default PR is one parked in sourcing with a confirmed review, so the
 // writable path is actually exercised.
 
+import './lib/not-on-server.mjs';
 const BASE = 'http://localhost:33001';
 
 // PR-2026-202216 — IN_PROCUREMENT_REVIEW, CS review CONFIRMED, lines already

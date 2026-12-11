@@ -22,6 +22,7 @@
 // Usage:  node scripts/prove_workflow_is_dynamic.mjs
 // Requires: docker container `procurement-portal-db` running, engine built.
 
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

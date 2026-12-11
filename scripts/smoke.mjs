@@ -8,6 +8,7 @@
 //        HOD approves a different PR with warehouse flag (regression) →
 //        D365 stub pushes a READY_FOR_D365 PR.
 
+import './lib/not-on-server.mjs';
 const API = process.env.API_BASE || 'http://localhost:33001';
 
 function tag(name) { return `[${name}]`; }

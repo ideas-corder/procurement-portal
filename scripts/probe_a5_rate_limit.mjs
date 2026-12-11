@@ -4,6 +4,7 @@
 // Leaves THIS client blocked for set-password for 15 minutes (the limit is per
 // client). Restart the API afterwards (it keeps the counts in memory), e.g.
 // touch apps/api/src/main.ts while `npm run api:dev` is running.
+import './lib/not-on-server.mjs';
 const API = process.env.API || 'http://localhost:33001';
 let fails = 0;
 const check = (ok, name, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? '  - ' + info : ''}`); if (!ok) fails++; };

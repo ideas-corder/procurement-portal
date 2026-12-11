@@ -15,6 +15,7 @@
 // Only the first may have the card open. The second is the change: a review
 // that is under way is not a conclusion, and the class is made at the exit.
 
+import './lib/not-on-server.mjs';
 const BASE = 'http://localhost:33001';
 
 const CASES = [

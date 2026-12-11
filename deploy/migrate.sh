@@ -90,6 +90,9 @@ SQL
 
 applied=0
 skipped=0
+# Bootstrap bookkeeping (see reapply_overridden below).
+P1_APPLIED=()
+DEFERRED=()
 
 # ── Bootstrap mode ────────────────────────────────────────────────────────────
 # On a brand-new database the migrations CANNOT all succeed before the seed runs:
@@ -179,9 +182,10 @@ SQL
       cat "$f"
       printf "\nINSERT INTO public.schema_migrations (filename) VALUES ('%s');\n" "$fname"
     } | psql_exec >/dev/null 2>&1 \
-      && { printf 'OK\n'; applied=$((applied + 1)); } \
+      && { printf 'OK\n'; applied=$((applied + 1)); [ "$mode" = "best-effort" ] && P1_APPLIED+=("$fname"); true; } \
       || {
-        printf 'FAIL\n'
+        if [ "$mode" = "best-effort" ]; then printf 'deferred (needs the seed)\n'; else printf 'FAIL\n'; fi
+        [ "$mode" = "best-effort" ] && DEFERRED+=("$fname")
         if [ "$mode" = "strict" ]; then
           echo "Migration failed: $fname" >&2
           echo "The ledger was NOT updated, so it will be retried on the next deploy." >&2
@@ -193,6 +197,44 @@ SQL
   return $failures
 }
 
+# The functions a migration (re)defines, lower-cased, one per line.
+defined_functions() {
+  grep -oiE 'create[[:space:]]+(or[[:space:]]+replace[[:space:]]+)?function[[:space:]]+[a-z_]+\.[a-z0-9_]+' "$1" \
+    | awk '{print tolower($NF)}' | sort -u
+}
+
+# ── Audit C7: keep the newest definition of every function ──────────────────
+# A deferred migration is applied AFTER later migrations that already ran in
+# the first pass. If it defines a function that a later migration redefined,
+# it puts the OLD definition back: 053 (deferred: it needs a seeded PR) used to
+# overwrite proc.fn_check_pr_transition from 075, so a fresh database could not
+# send a PR from the comparative statement to finance review. Re-apply each
+# such later migration, in order, so the newest definition wins again. Only
+# migrations that redefine a function are replayed, and those are written to be
+# re-runnable (CREATE OR REPLACE + idempotent updates).
+reapply_overridden() {
+  local later d fn replay
+  for later in "${P1_APPLIED[@]}"; do
+    replay=0
+    for d in "${DEFERRED[@]}"; do
+      [[ "$d" < "$later" ]] || continue
+      for fn in $(defined_functions "$MIGRATIONS_DIR/$d"); do
+        if defined_functions "$MIGRATIONS_DIR/$later" | grep -qx "$fn"; then replay=1; fi
+      done
+    done
+    if [ "$replay" = "1" ]; then
+      printf '  ~ %-52s ' "$later"
+      if psql_exec < "$MIGRATIONS_DIR/$later" >/dev/null 2>&1; then
+        printf 're-applied (newer definitions win)\n'
+      else
+        printf 'FAIL\n'
+        echo "Re-applying $later after the deferred migrations failed." >&2
+        exit 1
+      fi
+    fi
+  done
+}
+
 shopt -s nullglob
 
 if [ "$BOOTSTRAP" = "1" ]; then
@@ -200,10 +242,19 @@ if [ "$BOOTSTRAP" = "1" ]; then
   echo "  (deferred failures will be retried after seeding)"
   seed_data
   apply_pending "strict"
+  reapply_overridden
 else
   apply_pending "strict"
-  # A deploy may ship corrected reference data, and seed.sql is safe to re-run.
-  seed_data
+  # Audit C6: do NOT re-run the seed on every deploy. seed.sql also creates the
+  # demo accounts (procurement@…, finance@…, demo suppliers); re-running it put
+  # back any demo user an admin had removed or deactivated on the server. The
+  # seed belongs to a NEW database only (bootstrap above). To push corrected
+  # reference data on purpose: SEED_ON_DEPLOY=1 ./deploy/migrate.sh
+  if [ "${SEED_ON_DEPLOY:-0}" = "1" ]; then
+    seed_data
+  else
+    echo "  (seed skipped: existing database; set SEED_ON_DEPLOY=1 to re-run it)"
+  fi
 fi
 
 echo "Applied $applied migration(s); $skipped already present."

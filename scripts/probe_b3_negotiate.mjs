@@ -4,6 +4,7 @@
 //
 // Writes ONE new quotation version on the newest "Quote versioning fixture" RFQ
 // (an e2e fixture), like the e2e scripts do.
+import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
 const API = process.env.API || 'http://localhost:33001';
