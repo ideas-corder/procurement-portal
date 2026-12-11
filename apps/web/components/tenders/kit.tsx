@@ -30,6 +30,12 @@ export type Tender = {
   department?: string | null;
   lines: TenderLine[];
   documents: TenderDoc[];
+  /** Live auction (2026-12-11); absent on older payloads = sealed. */
+  biddingMode?: 'sealed' | 'auction';
+  auction?: {
+    windowMinutes: number; extendByMinutes: number; maxExtensions: number; extensionsUsed: number;
+    minDecrementPct: number | null; originalDeadlineAt: string | null;
+  } | null;
 };
 
 // ─── formatting ──────────────────────────────────────────────────────────────

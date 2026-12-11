@@ -11,6 +11,7 @@ import Shell from '../../../components/Shell';
 import { api, uploadFile } from '../../../lib/api';
 import { useSession } from '../../../lib/session';
 import { TenderInfo } from '../../../components/tenders/TenderInfo';
+import { AuctionLivePanel, useLive } from '../../../components/tenders/AuctionLive';
 import { type Tender, Icon, StatusBadge, fmtDate, money, timeLeft, fileSize } from '../../../components/tenders/kit';
 // Delivery, warranty and payment are picked as DATES. The quotation stores
 // days / months (that is what the CS scoring compares), so a date becomes
@@ -72,6 +73,32 @@ export default function SupplierTender() {
   const [formErr, setFormErr] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
 
+  // Live auction: poll the live view; reload the page when the auction closes,
+  // tell the bidder when the deadline moves.
+  const isAuction = d?.tender.biddingMode === 'auction';
+  const [banner, setBanner] = useState<string | null>(null);
+  const [liveKey, setLiveKey] = useState(0);
+  const { live, offset } = useLive(isAuction && id ? `/supplier/tenders/${id}/live?r=${liveKey}` : null, (kind, l) => {
+    if (kind === 'extended' && l.auction) {
+      setBanner(`Time extended by ${l.auction.extendByMinutes} min – a bid came in the last minutes (${l.auction.extensionsUsed} of ${l.auction.maxExtensions}).`);
+    }
+    if (kind === 'closed') { setLines(null); load(); }
+  });
+  // When the live deadline differs from the one on the page (an extension),
+  // reload the tender so its facts and the subtitle show the new deadline too.
+  useEffect(() => {
+    if (live && d && live.deadlineAt && new Date(live.deadlineAt).getTime() !== new Date(d.tender.deadlineAt).getTime()) load();
+  }, [live?.deadlineAt]);
+  // A new auction bid must beat my current one (and by the minimum drop).
+  const myTotal = d?.myBid?.total ?? null;
+  const minPct = d?.tender.auction?.minDecrementPct ?? null;
+  // With a minimum drop: at most this much. Without one: anything below myTotal.
+  const ceiling = isAuction && myTotal !== null && minPct ? Math.floor(myTotal * (1 - minPct / 100) * 100) / 100 : null;
+  const bidTarget = isAuction && myTotal !== null
+    ? (ceiling !== null ? `Your new total must be ${money(ceiling, d?.tender.currency)} or less (${minPct}% below your current bid).`
+                        : `Your new total must be below your current bid of ${money(myTotal, d?.tender.currency)}.`)
+    : null;
+
   async function load() {
     try {
       const [r, m] = await Promise.all([
@@ -98,6 +125,8 @@ export default function SupplierTender() {
     if (lines.some(l => l.unitPrice === null || !Number.isFinite(l.unitPrice))) return null;
     return lines.reduce((s, l) => s + (l.unitPrice as number) * l.qty, 0);
   }, [lines]);
+  const tooHigh = isAuction && myTotal !== null && total !== null
+    && (ceiling !== null ? total > ceiling : total >= myTotal);
 
   async function prepare() {
     setBusy('prepare'); setFormErr(null);
@@ -109,8 +138,11 @@ export default function SupplierTender() {
         setInv(invitationId);
       }
       const f = await api.get<any>(`/supplier/rfq/${invitationId}`);
+      // Auction re-bid: start from my current prices, so lowering one is one edit.
+      const mine = new Map((d?.myBid?.lines ?? []).map(l => [l.lineNo, l.unitPrice]));
       setLines((f.data.lines ?? []).map((l: any) => ({
-        lineNo: l.lineNo, description: l.description, qty: Number(l.qty ?? 0), uom: l.uom, unitPrice: null,
+        lineNo: l.lineNo, description: l.description, qty: Number(l.qty ?? 0), uom: l.uom,
+        unitPrice: isAuction ? (mine.get(l.lineNo) ?? null) : null,
       })));
     } catch (e: any) {
       setFormErr(e.message);
@@ -146,6 +178,7 @@ export default function SupplierTender() {
       });
       setConfirming(false);
       setLines(null);
+      setLiveKey(k => k + 1);
       await load();
     } catch (e: any) {
       setConfirming(false);
@@ -172,8 +205,11 @@ export default function SupplierTender() {
           <div className="tp-sticky">
             <div className="card" data-bid-panel="">
               <div className="card-b">
-                {/* ── already bid: read-only ── */}
-                {d.myBid && (
+                {/* ── live auction: countdown, lowest bid, my position ── */}
+                {isAuction && live && <div style={{ marginBottom: 14 }}><AuctionLivePanel live={live} offset={offset} banner={banner} /></div>}
+
+                {/* ── already bid: read-only (hidden while placing a lower auction bid) ── */}
+                {d.myBid && !lines && (
                   <div data-my-bid-summary="">
                     {o && <div style={{ marginBottom: 8 }}><StatusBadge cls={o.cls}>{o.label}</StatusBadge></div>}
                     <div className="text-sm text-mute">Your bid</div>
@@ -199,7 +235,16 @@ export default function SupplierTender() {
                     {d.myBid.documents.map(x => (
                       <div key={x.id} className="tp-doc" style={{ marginTop: 8 }}><Icon name="doc" color="var(--accent)" /><span className="tp-doc-name">{x.name}</span></div>
                     ))}
-                    {o && <p className="text-sm text-mute" style={{ marginTop: 10 }}>{o.note}</p>}
+                    {o && <p className="text-sm text-mute" style={{ marginTop: 10 }}>
+                      {isAuction && d.canBid ? 'You can still place a lower bid until the auction closes.' : o.note}
+                    </p>}
+                    {isAuction && d.canBid && (
+                      <button className="btn primary" style={{ width: '100%', justifyContent: 'center', marginTop: 10 }} onClick={prepare}
+                              disabled={busy === 'prepare'} data-lower-bid="">
+                        {busy === 'prepare' ? 'Opening…' : 'Place a lower bid'}
+                      </button>
+                    )}
+                    {formErr && !lines && <div className="alert danger" style={{ marginTop: 10 }}>{formErr}</div>}
                   </div>
                 )}
 
@@ -215,15 +260,21 @@ export default function SupplierTender() {
                       {busy === 'prepare' ? 'Opening…' : 'Prepare my bid'}
                     </button>
                     <ul className="text-sm text-mute" style={{ marginTop: 12, paddingLeft: 18, lineHeight: 1.7 }}>
-                      <li>Your bid is sealed: nobody sees it before the deadline.</li>
-                      <li>You can bid once. A submitted bid cannot be changed.</li>
+                      {isAuction ? (<>
+                        <li>Live auction: you can lower your bid as often as you like until it closes.</li>
+                        <li>Everyone sees the lowest bid, never who placed it.</li>
+                      </>) : (<>
+                        <li>Your bid is sealed: nobody sees it before the deadline.</li>
+                        <li>You can bid once. A submitted bid cannot be changed.</li>
+                      </>)}
                     </ul>
                   </div>
                 )}
 
-                {!d.myBid && d.canBid && lines && (
+                {d.canBid && lines && (!d.myBid || isAuction) && (
                   <div data-bid-form="">
-                    <h3 style={{ fontSize: 16, fontWeight: 800, color: 'var(--navy)', marginBottom: 10 }}>Your bid</h3>
+                    <h3 style={{ fontSize: 16, fontWeight: 800, color: 'var(--navy)', marginBottom: 10 }}>{d.myBid ? 'Your lower bid' : 'Your bid'}</h3>
+                    {bidTarget && <div className="alert info" data-bid-target="">{bidTarget}</div>}
                     {formErr && <div className="alert danger">{formErr}</div>}
                     {lines.map((l, i) => (
                       <label key={l.lineNo} className="field" style={{ marginBottom: 10 }}>
@@ -239,6 +290,7 @@ export default function SupplierTender() {
                     <div className="tp-fact" style={{ marginBottom: 12 }}>
                       <div className="tp-fact-l">Total</div>
                       <div className="tp-fact-v" data-bid-total="">{total === null ? 'Enter every unit price' : money(total, t.currency)}</div>
+                      {tooHigh && <div className="text-sm" style={{ color: 'var(--danger)', marginTop: 4 }} data-bid-too-high="">Lower your prices: this is not below your current bid{ceiling !== null ? ` by ${minPct}%` : ''}.</div>}
                     </div>
                     <div className="field-row">
                       <label className="field"><span className="lbl">Delivery by</span>
@@ -279,9 +331,14 @@ export default function SupplierTender() {
                     )}
 
                     <button className="btn primary" style={{ width: '100%', justifyContent: 'center', marginTop: 10 }}
-                            disabled={total === null || termsErr !== null || busy !== null} onClick={() => setConfirming(true)} data-review-bid="">
+                            disabled={total === null || termsErr !== null || busy !== null || tooHigh} onClick={() => setConfirming(true)} data-review-bid="">
                       Review bid
                     </button>
+                    {d.myBid && (
+                      <button className="btn ghost" style={{ width: '100%', justifyContent: 'center', marginTop: 6 }} onClick={() => { setLines(null); setFormErr(null); }}>
+                        Cancel – keep my current bid
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -307,7 +364,7 @@ export default function SupplierTender() {
              style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60 }}
              onClick={e => { if (e.target === e.currentTarget && !busy) setConfirming(false); }}>
           <div style={{ width: 480, maxWidth: '94vw', background: 'var(--surface)', borderRadius: 14, padding: 22, border: '1px solid var(--line)' }} data-confirm-bid="">
-            <h3 style={{ fontSize: 18, fontWeight: 800, color: 'var(--navy)', marginBottom: 6 }}>Submit your final bid?</h3>
+            <h3 style={{ fontSize: 18, fontWeight: 800, color: 'var(--navy)', marginBottom: 6 }}>{isAuction ? 'Place this bid?' : 'Submit your final bid?'}</h3>
             <p className="text-sm text-mute" style={{ marginBottom: 12 }}>{t.title} · {t.rfqNumber}</p>
             <div className="tp-fact" style={{ marginBottom: 10 }}>
               <div className="tp-fact-l">Total</div><div className="tp-fact-v">{money(total, t.currency)}</div>
@@ -315,10 +372,12 @@ export default function SupplierTender() {
             <div className="text-sm" style={{ marginBottom: 12 }}>
               Delivery by <b>{longDate(terms.deliveryBy)}</b> ({plural(leadDays ?? 0, 'day')}) · warranty until <b>{longDate(terms.warrantyUntil)}</b> ({plural(warrantyMo ?? 0, 'month')}) · payment by <b>{longDate(terms.paymentBy)}</b> ({plural(payDays ?? 0, 'day')}){doc ? ` · document: ${doc.name}` : ' · no document attached'}
             </div>
-            <div className="alert warn"><div><b>This bid is final.</b> Once submitted it cannot be changed or withdrawn.</div></div>
+            {isAuction
+              ? <div className="alert info"><div><b>Live auction.</b> You can place a lower bid again until the auction closes. A bid cannot be raised or withdrawn.</div></div>
+              : <div className="alert warn"><div><b>This bid is final.</b> Once submitted it cannot be changed or withdrawn.</div></div>}
             <div className="btn-row">
               <button className="btn primary" onClick={submit} disabled={busy === 'submit'} data-submit-bid="">
-                {busy === 'submit' ? 'Submitting…' : 'Yes, submit my bid'}
+                {busy === 'submit' ? 'Submitting…' : isAuction ? 'Yes, place my bid' : 'Yes, submit my bid'}
               </button>
               <button className="btn ghost" onClick={() => setConfirming(false)} disabled={busy === 'submit'}>Go back</button>
             </div>

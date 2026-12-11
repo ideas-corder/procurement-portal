@@ -1,0 +1,93 @@
+﻿// Live auction step 3: the supplier page, end to end in a browser.
+//   PW_CHROMIUM=<chrome.exe> node scripts/verify_auction_supplier_ui.mjs <screenshot dir>
+// (needs the playwright package, like verify_tender_portal_ui.mjs)
+import { chromium } from 'playwright';
+import { spawnSync } from 'node:child_process';
+const API = 'http://127.0.0.1:33001', WEB = 'http://localhost:33002';
+const out = process.argv[2];
+const sql = (q) => { const r = spawnSync('docker', ['exec', '-i', 'procurement-portal-db', 'psql', '-U', 'proc', '-d', 'procurementDB', '-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1'], { input: q, encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
+async function api(path, { method = 'GET', token, body } = {}) {
+  const r = await fetch(API + path, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const t = await r.text(); let d; try { d = t ? JSON.parse(t) : null; } catch { d = t; } return { status: r.status, data: d };
+}
+const login = async (e, p = 'demo') => (await api('/auth/login', { method: 'POST', body: { email: e, password: p } })).data?.token;
+let fails = 0;
+const check = (ok, n, i = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${i ? '  - ' + i : ''}`); if (!ok) fails++; };
+const run = Date.now() % 1e7;
+const proc = await login('procurement@pakboxes.pk');
+async function supplier(tag) {
+  const email = `${tag.toLowerCase()}ui${run}@example.test`, pw = `${tag}Pw${run}x`;
+  const sub = await api('/onboarding/applications', { method: 'POST', body: { legalName: `${tag} UI Auction ${run}`, ntn: `${run}-${tag.charCodeAt(0)}6`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
+  const app = (await api('/vendors/applications', { token: proc })).data.applications.find(a => a.reference === sub.data.reference);
+  const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: proc, body: {} });
+  await api('/auth/set-password', { method: 'POST', body: { token: ap.data.passwordLink.url.split('/').pop(), password: pw } });
+  return { email, pw, token: await login(email, pw) };
+}
+const t = await api('/tenders', { method: 'POST', token: proc, body: { title: `UI auction ${run}`, notes: 'Live auction UI check', deadlineAt: new Date(Date.now() + 2 * 86400e3).toISOString(),
+  items: [{ description: 'Laptop', quantity: 4, uom: 'EA', category: 'IT_HARDWARE' }], biddingMode: 'auction', auction: { windowMinutes: 10, extendByMinutes: 10, maxExtensions: 3 } } });
+const id = t.data.id;
+const A = await supplier('Alpha'), B = await supplier('Bravo');
+async function apiBid(S, total) {
+  const j = await api(`/supplier/tenders/${id}/join`, { method: 'POST', token: S.token });
+  const f = await api(`/supplier/rfq/${j.data.invitationId}`, { token: S.token });
+  return api(`/supplier/rfq/${j.data.invitationId}/quote`, { method: 'POST', token: S.token, body: { lines: [{ lineNo: f.data.lines[0].lineNo, unitPrice: total / 4 }], totalAmount: total, leadTime: '10 days', warranty: '1 yr', paymentTerms: '30 days' } });
+}
+
+const b = await chromium.launch({ executablePath: process.env.PW_CHROMIUM });
+const p = await (await b.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
+const errs = []; p.on('pageerror', e => errs.push(e.message));
+await p.goto(WEB + '/'); await p.fill('input[type=email]', A.email); await p.fill('input[type=password]', A.pw); await p.click('button[type=submit]'); await p.waitForTimeout(2500);
+await p.goto(`${WEB}/supplier/tenders/${id}`, { waitUntil: 'networkidle' });
+await p.waitForSelector('[data-auction-live]', { timeout: 20000 });
+check(/No bids yet/.test(await p.textContent('[data-auction-lowest]')), 'live panel shows "No bids yet"');
+const c1 = await p.textContent('[data-auction-countdown]'); await p.waitForTimeout(2100);
+check(c1 !== await p.textContent('[data-auction-countdown]'), 'countdown ticks', c1);
+
+// Alpha bids through the UI: 4 x 25,000 = 100,000
+await p.click('[data-prepare-bid]'); await p.waitForSelector('[data-bid-form]');
+await p.fill('[data-bid-price="1"]', '25000');
+await p.click('[data-review-bid]'); await p.click('[data-submit-bid]');
+await p.waitForSelector('[data-lower-bid]', { timeout: 20000 });
+await p.waitForFunction(() => /#1/.test(document.querySelector('[data-auction-rank]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
+check(/#1/.test(await p.textContent('[data-auction-rank]') ?? ''), 'after bidding: "You are #1"');
+
+// Bravo undercuts through the API -> Alpha's page shows #2 within a poll.
+await apiBid(B, 96000);
+await p.waitForFunction(() => /#2/.test(document.querySelector('[data-auction-rank]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
+check(/#2/.test(await p.textContent('[data-auction-rank]') ?? ''), 'Bravo undercuts -> Alpha sees "#2" without reloading');
+check(/96,000/.test(await p.textContent('[data-auction-lowest]')), 'lowest shows 96,000');
+await p.screenshot({ path: `${out}/au-supplier-2nd.png` });
+
+// Alpha lowers through the UI: form starts from 25,000; a higher total is blocked.
+await p.click('[data-lower-bid]'); await p.waitForSelector('[data-bid-form]');
+check((await p.inputValue('[data-bid-price="1"]')) === '25000', 'lower-bid form starts from my current prices');
+check(await p.locator('[data-bid-target]').count() === 1, 'form says the new total must be below the current bid');
+await p.fill('[data-bid-price="1"]', '26000');
+check(await p.locator('[data-bid-too-high]').count() === 1 && await p.isDisabled('[data-review-bid]'), 'a higher price is blocked in the form');
+await p.fill('[data-bid-price="1"]', '23500');
+await p.click('[data-review-bid]'); await p.click('[data-submit-bid]');
+await p.waitForSelector('[data-lower-bid]', { timeout: 20000 });
+await p.waitForFunction(() => /#1/.test(document.querySelector('[data-auction-rank]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
+check(/#1/.test(await p.textContent('[data-auction-rank]') ?? ''), 'Alpha lowers to 94,000 -> back to #1');
+
+// Extension: deadline 3 minutes away, Bravo bids -> Alpha sees the banner.
+sql(`UPDATE proc.rfq SET created_at=now()-interval '2 days', issued_at=now()-interval '2 days', deadline_at=now()+interval '3 minutes' WHERE id='${id}'`);
+await p.waitForTimeout(6000);                      // a poll sees the new (short) deadline
+await apiBid(B, 93000);
+await p.waitForSelector('[data-auction-banner]', { timeout: 15000 }).catch(() => {});
+const banner = await p.locator('[data-auction-banner]').textContent().catch(() => '');
+check(/extended by 10 min/i.test(banner ?? ''), 'extension banner appears on Alpha\'s page', banner);
+check(/Extended 1 of 3/.test(await p.textContent('[data-auction-ext]')), 'shows "Extended 1 of 3"');
+await p.screenshot({ path: `${out}/au-supplier-extended.png` });
+
+// Close: deadline passes -> page switches to closed.
+sql(`UPDATE proc.rfq SET deadline_at=now()+interval '3 seconds' WHERE id='${id}'`);
+await p.waitForFunction(() => /Closed/.test(document.querySelector('[data-auction-countdown]')?.textContent ?? ''), null, { timeout: 20000 }).catch(() => {});
+check(/Closed/.test(await p.textContent('[data-auction-countdown]')), 'countdown shows Closed after the deadline');
+await p.waitForSelector('[data-lower-bid]', { state: 'detached', timeout: 15000 }).catch(() => {});
+check(await p.locator('[data-lower-bid]').count() === 0, 'no "Place a lower bid" after close');
+check(errs.length === 0, 'no page errors', errs.join(' | '));
+await p.screenshot({ path: `${out}/au-supplier-closed.png` });
+await b.close();
+console.log(fails ? `${fails} FAILED` : 'ALL PASS');
+process.exitCode = fails ? 1 : 0;
