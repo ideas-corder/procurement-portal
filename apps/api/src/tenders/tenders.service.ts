@@ -483,6 +483,81 @@ export class TendersService {
   }
 
   // ── supplier: GET /supplier/tenders/:rfqId ─────────────────────────────────
+  /**
+   * The small view of a tender that a live page polls every few seconds
+   * (live auction, 2026-12-11). Never a name; prices only as "the lowest bid"
+   * (auctions only – a sealed tender shows none) and, for a supplier, its own
+   * total and position. `serverNow` lets the page count down by the server's
+   * clock, not the visitor's.
+   */
+  async live(rfqId: string, user: { id: string; role: string; costCenterIds: string[]; vendorId?: string | null }, audience: 'manager' | 'supplier') {
+    if (audience === 'manager' && !roleAllowed(user.role, MANAGE_ROLES)) {
+      throw new ForbiddenException('Tender management is for Procurement and CS.');
+    }
+    if (audience === 'supplier' && !user.vendorId) throw new ForbiddenException('Supplier accounts only.');
+    const ctx = { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true };
+    const r = await this.db.query<any>(
+      `SELECT rf.id, rf.rfq_number, rf.state, rf.currency, rf.deadline_at, rf.initial_deadline_at, rf.bidding_mode,
+              rf.auction_extend_window_minutes, rf.auction_extend_by_minutes, rf.auction_extend_max,
+              rf.auction_extend_count, rf.auction_min_decrement_pct,
+              (rf.state = 'Open' AND rf.deadline_at > now()) AS accepting, now() AS server_now,
+              (SELECT count(DISTINCT q.vendor_id)::int FROM proc.quotations q
+                WHERE q.rfq_id = rf.id AND q.state = 'Submitted') AS bidders,
+              (SELECT min(q.total_amount) FROM proc.quotations q
+                WHERE q.rfq_id = rf.id AND q.state = 'Submitted') AS lowest
+         FROM proc.rfq rf
+        WHERE rf.id = $1::uuid AND rf.sourcing_mode = 'open_tender'`,
+      [rfqId], ctx,
+    );
+    if (r.rows.length === 0) throw new NotFoundException('tender not found');
+    const t = r.rows[0];
+    const isAuction = t.bidding_mode === 'auction';
+    const out: any = {
+      rfqId: t.id, rfqNumber: t.rfq_number, state: t.state, currency: t.currency,
+      serverNow: t.server_now, accepting: t.accepting === true || t.accepting === 't',
+      deadlineAt: t.deadline_at, originalDeadlineAt: t.initial_deadline_at ?? null,
+      biddingMode: isAuction ? 'auction' : 'sealed',
+      auction: isAuction ? {
+        windowMinutes: num(t.auction_extend_window_minutes), extendByMinutes: num(t.auction_extend_by_minutes),
+        maxExtensions: num(t.auction_extend_max), extensionsUsed: num(t.auction_extend_count) ?? 0,
+        minDecrementPct: num(t.auction_min_decrement_pct),
+      } : null,
+      bidders: Number(t.bidders ?? 0),
+      // The lowest bid is the point of an auction; a sealed tender never shows one.
+      lowestTotal: isAuction ? num(t.lowest) : null,
+    };
+
+    if (audience === 'supplier') {
+      // Same rule as the supplier tender page: joined, or in one of its categories.
+      const mine = await this.db.query<any>(
+        `SELECT EXISTS (SELECT 1 FROM proc.rfq_invitations i WHERE i.rfq_id = $1::uuid AND i.vendor_id = $2::uuid) AS joined,
+                EXISTS (SELECT 1 FROM proc.rfq_lines rl
+                          LEFT JOIN proc.pr_lines pl ON pl.id = rl.pr_line_id
+                          JOIN core.categories c ON c.code = COALESCE(rl.category, pl.category)
+                          JOIN core.vendor_categories vc ON vc.category_id = c.id AND vc.is_active
+                         WHERE rl.rfq_id = $1::uuid AND vc.vendor_id = $2::uuid) AS in_category,
+                (SELECT x.total_amount || '|' || x.pos FROM (
+                   SELECT q.vendor_id, q.total_amount,
+                          row_number() OVER (ORDER BY q.total_amount ASC, q.submitted_at ASC) AS pos
+                     FROM proc.quotations q WHERE q.rfq_id = $1::uuid AND q.state = 'Submitted') x
+                  WHERE x.vendor_id = $2::uuid) AS me`,
+        [rfqId, user.vendorId], ctx,
+      );
+      const m = mine.rows[0] ?? {};
+      const yes = (v: unknown) => v === true || v === 't';
+      if (!yes(m.joined) && !yes(m.in_category)) throw new NotFoundException('tender not found');
+      const [total, pos] = m.me ? String(m.me).split('|').map(Number) : [null, null];
+      out.me = total === null ? null : { total, rank: isAuction ? pos : null };
+    } else {
+      const ext = await this.db.query<any>(
+        `SELECT n, old_deadline, new_deadline, created_at FROM proc.rfq_extensions WHERE rfq_id = $1::uuid ORDER BY n`,
+        [rfqId], ctx,
+      );
+      out.extensions = ext.rows.map((e: any) => ({ n: Number(e.n), from: e.old_deadline, to: e.new_deadline, at: e.created_at }));
+    }
+    return out;
+  }
+
   async supplierDetail(rfqId: string, user: { id: string; role: string; costCenterIds: string[]; vendorId: string }) {
     const ctx = { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true };
     const r = await this.db.query<any>(

@@ -42,6 +42,12 @@ export class TendersController {
     return this.svc.approve(rfqId, u(req), body);
   }
 
+  /** GET /tenders/:rfqId/live — the small polled view: deadline, lowest bid (auction), bidders, extensions. */
+  @Get(':rfqId/live')
+  live(@Param('rfqId', new ParseUUIDPipe()) rfqId: string, @Req() req: any) {
+    return this.svc.live(rfqId, u(req), 'manager');
+  }
+
   /** GET /tenders/:rfqId — one tender with its bids (prices sealed until the deadline). */
   @Get(':rfqId')
   detail(@Param('rfqId', new ParseUUIDPipe()) rfqId: string, @Req() req: any) {
@@ -103,6 +109,12 @@ export class PublicTendersController {
 @Controller('supplier/tenders')
 export class SupplierTendersController {
   constructor(private readonly svc: TendersService) {}
+
+  /** GET /supplier/tenders/:rfqId/live — polled: deadline, lowest bid (auction), my bid and position. */
+  @Get(':rfqId/live')
+  live(@Param('rfqId', new ParseUUIDPipe()) rfqId: string, @Req() req: any) {
+    return this.svc.live(rfqId, u(req), 'supplier');
+  }
 
   /** GET /supplier/tenders/:rfqId — tender, my eligibility, my bid. */
   @Get(':rfqId')
