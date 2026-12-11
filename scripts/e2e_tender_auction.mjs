@@ -97,5 +97,30 @@ const sb = (total) => api(`/supplier/rfq/${j.data.invitationId}/quote`, { method
 check((await sb(50000)).status === 201, 'sealed: first bid accepted');
 check((await sb(40000)).status === 409, 'sealed: second bid refused (one bid, final)');
 
+// ── two bids from one supplier at the same time (audit 2026-12-11) ──
+// A slower, HIGHER bid must never replace a newer, lower one.
+{
+  const r = await api('/tenders', { method: 'POST', token: proc, body: { title: `Race check ${run}`, deadlineAt: deadline, items,
+    biddingMode: 'auction', auction: { windowMinutes: 10, extendByMinutes: 10, maxExtensions: 2 } } });
+  const rj = await api(`/supplier/tenders/${r.data.id}/join`, { method: 'POST', token: B.token });
+  const rf = await api(`/supplier/rfq/${rj.data.invitationId}`, { token: B.token });
+  const rb = (total) => api(`/supplier/rfq/${rj.data.invitationId}/quote`, { method: 'POST', token: B.token,
+    body: { lines: [{ lineNo: rf.data.lines[0].lineNo, unitPrice: total / 10 }], totalAmount: total, leadTime: '10 days', warranty: '1 yr', paymentTerms: '30 days' } });
+  check((await rb(100000)).status === 201, 'race: first bid');
+  let base = 100000, bad = [];
+  for (const gap of [100, 300, 500, 700]) {
+    const low = base - 10000, high = base - 5000;
+    const pa = rb(low);
+    await new Promise(res => setTimeout(res, gap));
+    const [a, b] = await Promise.all([pa, rb(high)]);
+    const live = Number(sql(`SELECT total_amount FROM proc.quotations WHERE rfq_id='${r.data.id}' AND state='Submitted'`));
+    const lowest = Math.min(base, ...(a.status === 201 ? [low] : []), ...(b.status === 201 ? [high] : []));
+    if (live !== lowest) bad.push(`gap ${gap}: live ${live}, lowest accepted ${lowest} (A ${a.status}, B ${b.status})`);
+    base = live;
+  }
+  check(bad.length === 0, 'race: the live bid is always the lowest accepted one', bad.join('; '));
+  check(sql(`SELECT count(*) FROM proc.quotations WHERE rfq_id='${r.data.id}' AND state='Submitted'`) === '1', 'race: exactly one live bid');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
 process.exitCode = fails ? 1 : 0;

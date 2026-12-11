@@ -309,38 +309,42 @@ export class TendersService {
     const unknown = cats.filter(c => !knownSet.has(c));
     if (unknown.length) throw new BadRequestException(`Unknown category: ${unknown.join(', ')}`);
 
-    return this.db.withTransaction(ctx, async (run) => {
-      const no = await run<{ rfq_number: string }>(`SELECT proc.fn_next_rfq_number() AS rfq_number`);
-      const ins = await run<any>(
-        `INSERT INTO proc.rfq
+    // ONE statement (audit D5): the tender, its items and the audit row are
+    // written together or not at all – never a published tender with no items.
+    const ins = await this.db.query<any>(
+      `WITH rf AS (
+         INSERT INTO proc.rfq
            (rfq_number, pr_id, created_by_user_id, deadline_at, initial_deadline_at, state, currency,
             created_at, issued_at, title, sourcing_mode, tender_notes, budget_min, budget_max, security_deposit,
             bidding_mode, auction_extend_window_minutes, auction_extend_by_minutes, auction_extend_max,
             auction_min_decrement_pct)
-         VALUES ($1, NULL, $2::uuid, $3::timestamptz, $3::timestamptz, 'Open', $4,
-                 now(), now(), $5, 'open_tender', $6, $7, $8, $9,
-                 $10, $11, $12, $13, $14)
-         RETURNING id, rfq_number, deadline_at`,
-        [no.rows[0].rfq_number, user.id, deadline.toISOString(), currency, title, notes || null,
-         budgetMin, budgetMax, deposit,
-         auction.mode, auction.windowMinutes, auction.extendByMinutes, auction.maxExtensions, auction.minDecrementPct],
-      );
-      const rfq = ins.rows[0];
-      for (let i = 0; i < lines.length; i++) {
-        const l = lines[i];
-        await run(
-          `INSERT INTO proc.rfq_lines (rfq_id, pr_line_id, line_no, description, quantity, uom, category)
-           VALUES ($1::uuid, NULL, $2, $3, $4, $5, $6) RETURNING line_no`,
-          [rfq.id, i + 1, l.description, l.quantity, l.uom, l.category],
-        );
-      }
-      await run(
-        `INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
-         VALUES ($1::uuid, 'proc.rfq', $2::uuid, 'create', NULL, $3::jsonb, NULL)`,
-        [user.id, rfq.id, JSON.stringify({ rfq_number: rfq.rfq_number, title, deadline_at: rfq.deadline_at, lines: lines.length, bidding: auction })],
-      );
-      return { id: rfq.id, rfqNumber: rfq.rfq_number, deadlineAt: rfq.deadline_at };
-    });
+         VALUES (proc.fn_next_rfq_number(), NULL, $1::uuid, $2::timestamptz, $2::timestamptz, 'Open', $3,
+                 now(), now(), $4, 'open_tender', $5, $6, $7, $8,
+                 $9, $10, $11, $12, $13)
+         RETURNING id, rfq_number, deadline_at
+       ), ln AS (
+         INSERT INTO proc.rfq_lines (rfq_id, pr_line_id, line_no, description, quantity, uom, category)
+         SELECT rf.id, NULL, x.line_no, x.description, x.quantity, x.uom, x.category
+           FROM rf, jsonb_to_recordset($14::jsonb)
+                AS x(line_no int, description text, quantity numeric, uom text, category text)
+         RETURNING line_no
+       ), au AS (
+         INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
+         SELECT $1::uuid, 'proc.rfq', rf.id, 'create', NULL,
+                $15::jsonb || jsonb_build_object('rfq_number', rf.rfq_number, 'deadline_at', rf.deadline_at), NULL
+           FROM rf
+         RETURNING 1
+       )
+       SELECT rf.id, rf.rfq_number, rf.deadline_at, (SELECT count(*) FROM ln)::int AS lines FROM rf`,
+      [user.id, deadline.toISOString(), currency, title, notes || null,
+       budgetMin, budgetMax, deposit,
+       auction.mode, auction.windowMinutes, auction.extendByMinutes, auction.maxExtensions, auction.minDecrementPct,
+       JSON.stringify(lines.map((l, i) => ({ line_no: i + 1, ...l }))),
+       JSON.stringify({ title, lines: lines.length, bidding: auction })],
+      ctx,
+    );
+    const rfq = ins.rows[0];
+    return { id: rfq.id, rfqNumber: rfq.rfq_number, deadlineAt: rfq.deadline_at };
   }
 
   // ── procurement: POST /tenders/:rfqId/approve — pick the winner ───────────
@@ -395,47 +399,65 @@ export class TendersService {
     if (b.approved === true || b.approved === 't') throw new ConflictException(`${b.legal_name} is already approved on ${row.rfq_number}.`);
     if (!b.email) throw new BadRequestException(`${b.legal_name} has no email address on file, so the approval email cannot be sent.`);
 
-    return this.db.withTransaction(ctx, async (run) => {
-      // The row is the approval; the unique key refuses a second click.
-      const ap = await run<any>(
-        `INSERT INTO proc.rfq_approvals (rfq_id, vendor_id, quotation_id, approved_by_user_id, note)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5)
-         ON CONFLICT (rfq_id, vendor_id) DO NOTHING
-         RETURNING id, approved_at`,
-        [rfqId, vendorId, b.id, user.id, note],
+    // ONE statement, so one transaction (audit D5): the approval, the bid and
+    // tender state, the email record and the audit row all land together or
+    // not at all. DbService runs every query() in its own psql process, so
+    // separate statements could stop halfway – e.g. approved with no email –
+    // and a retry would then be refused as "already approved".
+    const html = text.split(/\n{2,}/).map(p => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('');
+    let ap: any;
+    try {
+      ap = await this.db.query<any>(
+        `WITH ids AS (SELECT gen_random_uuid() AS aid),
+         ob AS (
+           INSERT INTO core.email_outbox
+             (to_vendor_id, to_email, subject, body_text, body_html, template, payload, state, sent_at, rfq_id, created_by_user_id)
+           SELECT $2::uuid, $6, $7, $8, $9, 'tender_approved',
+                  jsonb_build_object('rfq_number', $10::text, 'approval_id', ids.aid,
+                                     'delivery', 'marked sent manually (no SMTP yet)'),
+                  'sent', now(), $1::uuid, $4::uuid
+             FROM ids
+           RETURNING id
+         ), ap AS (
+           -- No ON CONFLICT: a second approval of the same supplier fails the
+           -- whole statement on the unique key, so no stray email is left.
+           INSERT INTO proc.rfq_approvals (id, rfq_id, vendor_id, quotation_id, approved_by_user_id, note, email_outbox_id)
+           SELECT ids.aid, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, ob.id FROM ids, ob
+           RETURNING id, approved_at
+         ), q AS (
+           UPDATE proc.quotations SET state = 'Awarded'
+            WHERE id = $3::uuid AND state = 'Submitted' AND EXISTS (SELECT 1 FROM ap)
+           RETURNING id
+         ), r AS (
+           -- The tender is Awarded from its first approval; awarded_vendor_id keeps that first one.
+           UPDATE proc.rfq SET state = 'Awarded',
+                  awarded_vendor_id = COALESCE(awarded_vendor_id, $2::uuid), awarded_at = COALESCE(awarded_at, now()),
+                  awarded_by_user_id = COALESCE(awarded_by_user_id, $4::uuid), award_note = COALESCE(award_note, $5)
+            WHERE id = $1::uuid AND EXISTS (SELECT 1 FROM ap)
+           RETURNING id
+         ), au AS (
+           INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
+           SELECT $4::uuid, 'proc.rfq', $1::uuid, 'approve', NULL, $11::jsonb, $5 FROM ap
+           RETURNING 1
+         )
+         SELECT ap.id, ap.approved_at, (SELECT count(*) FROM r)::int AS rfq_rows, (SELECT count(*) FROM au)::int AS audit_rows
+           FROM ap`,
+        [rfqId, vendorId, b.id, user.id, note, b.email, subject, text, html, row.rfq_number,
+         JSON.stringify({ rfq_number: row.rfq_number, vendor_id: vendorId, vendor: b.legal_name, email_to: b.email })],
+        ctx,
       );
-      if (ap.rows.length === 0) throw new ConflictException(`${b.legal_name} is already approved on ${row.rfq_number}.`);
-      await run(`UPDATE proc.quotations SET state = 'Awarded' WHERE id = $1::uuid AND state = 'Submitted' RETURNING id`, [b.id]);
-      // The tender is Awarded from its first approval; awarded_vendor_id keeps that first one.
-      await run(
-        `UPDATE proc.rfq SET state = 'Awarded',
-                awarded_vendor_id = COALESCE(awarded_vendor_id, $2::uuid), awarded_at = COALESCE(awarded_at, now()),
-                awarded_by_user_id = COALESCE(awarded_by_user_id, $3::uuid), award_note = COALESCE(award_note, $4)
-          WHERE id = $1::uuid RETURNING id`,
-        [rfqId, vendorId, user.id, note],
-      );
-      const html = text.split(/\n{2,}/).map(p => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('');
-      const ob = await run<any>(
-        `INSERT INTO core.email_outbox
-           (to_vendor_id, to_email, subject, body_text, body_html, template, payload, state, sent_at, rfq_id, created_by_user_id)
-         VALUES ($1::uuid, $2, $3, $4, $5, 'tender_approved', $6::jsonb, 'sent', now(), $7::uuid, $8::uuid)
-         RETURNING id`,
-        [vendorId, b.email, subject, text, html,
-         JSON.stringify({ rfq_number: row.rfq_number, approval_id: ap.rows[0].id, delivery: 'marked sent manually (no SMTP yet)' }),
-         rfqId, user.id],
-      );
-      await run(`UPDATE proc.rfq_approvals SET email_outbox_id = $2 WHERE id = $1::uuid RETURNING id`, [ap.rows[0].id, ob.rows[0].id]);
-      await run(
-        `INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
-         VALUES ($1::uuid, 'proc.rfq', $2::uuid, 'approve', NULL, $3::jsonb, $4)`,
-        [user.id, rfqId, JSON.stringify({ rfq_number: row.rfq_number, vendor_id: vendorId, vendor: b.legal_name, email_to: b.email }), note],
-      );
-      return {
-        id: rfqId, rfqNumber: row.rfq_number, state: 'Awarded',
-        approvedVendor: b.legal_name, approvedAt: ap.rows[0].approved_at,
-        email: { to: b.email, subject, status: 'sent' },
-      };
-    });
+    } catch (e: any) {
+      if (/rfq_approvals|duplicate key/i.test(String(e?.message ?? ''))) {
+        throw new ConflictException(`${b.legal_name} is already approved on ${row.rfq_number}.`);
+      }
+      throw e;
+    }
+    const a = ap.rows[0];
+    return {
+      id: rfqId, rfqNumber: row.rfq_number, state: 'Awarded',
+      approvedVendor: b.legal_name, approvedAt: a.approved_at,
+      email: { to: b.email, subject, status: 'sent' },
+    };
   }
 
   // ── procurement: tender documents ──────────────────────────────────────────
@@ -594,6 +616,8 @@ export class TendersService {
       // current deadline and the minimum drop.
       out.originalDeadlineAt = null;
       if (out.auction) out.auction = { minDecrementPct: out.auction.minDecrementPct };
+      // A sealed tender tells a bidder nothing about the competition, not even how many.
+      if (!isAuction) out.bidders = null;
       // Same rule as the supplier tender page: joined, or in one of its categories.
       const mine = await this.db.query<any>(
         `SELECT EXISTS (SELECT 1 FROM proc.rfq_invitations i WHERE i.rfq_id = $1::uuid AND i.vendor_id = $2::uuid) AS joined,

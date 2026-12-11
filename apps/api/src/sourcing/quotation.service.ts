@@ -419,6 +419,13 @@ export class QuotationService {
        * milliseconds before the deadline.
        */
       deadlineClaimed?: boolean;
+      /**
+       * Live auction: the live quotation id the "lower than your last bid" rule
+       * was checked against (null = no bid yet). If another request replaced it
+       * in between, this write is refused, so a slower, higher bid can never
+       * overwrite a newer, lower one. Undefined = no such check.
+       */
+      expectedLiveId?: string | null;
     },
   ) {
     const { rfqId, vendorId, userId, body, invitationId, revise } = args;
@@ -453,6 +460,10 @@ export class QuotationService {
         LIMIT 1`,
       [rfqId, vendorId],
     );
+    if (args.expectedLiveId !== undefined
+        && (live.rows[0]?.id ?? null) !== args.expectedLiveId) {
+      throw new ConflictException('Your bid changed while this one was being sent. Reload and try again.');
+    }
     if (live.rows.length > 0 && !revise) {
       throw new BadRequestException(
         `${'this vendor'} already has a live quote (V${live.rows[0].version}) on this RFQ — ` +
@@ -623,7 +634,7 @@ export class QuotationService {
         throw new BadRequestException(`This RFQ is quoted in ${rfqCurrency}. Enter your prices in ${rfqCurrency}.`);
       }
 
-      const append = (deadlineClaimed: boolean) => this.appendVersion(run, {
+      const append = (deadlineClaimed: boolean, expectedLiveId?: string | null) => this.appendVersion(run, {
         rfqId: invitation.rfq_id,
         rfqCurrency: invitation.rfq_currency,
         vendorId: expectedVendorId,
@@ -635,6 +646,7 @@ export class QuotationService {
         // change their price, with no /supersede available to them.
         revise: true,
         deadlineClaimed,
+        expectedLiveId,
       });
       if (!isAuction) return append(false);
 
@@ -647,11 +659,12 @@ export class QuotationService {
       const newTotal = Math.round((body?.lines ?? [])
         .reduce((s, l) => s + Number(l.unitPrice) * (q.get(Number(l.rfqLineNo)) ?? 0), 0) * 100) / 100;
       const prev = await run<any>(
-        `SELECT total_amount FROM proc.quotations
+        `SELECT id, total_amount FROM proc.quotations
           WHERE rfq_id = $1::uuid AND vendor_id = $2::uuid AND state = 'Submitted'
           ORDER BY version DESC LIMIT 1`,
         [invitation.rfq_id, expectedVendorId],
       );
+      const prevId: string | null = prev.rows.length ? String(prev.rows[0].id) : null;
       const prevTotal = prev.rows.length ? Number(prev.rows[0].total_amount) : null;
       const pct = invitation.auction_min_decrement_pct === null || invitation.auction_min_decrement_pct === undefined
         ? null : Number(invitation.auction_min_decrement_pct);
@@ -670,12 +683,22 @@ export class QuotationService {
 
       // 3. Store the bid. If that fails after an extension, take the extension back.
       try {
-        const result = await append(true);
+        const result = await append(true, prevId);
         // Only the current deadline goes back to the bidder: whether this bid
         // extended it stays hidden (bidders must not know the deadline can move).
         return { ...result, auction: { deadlineAt: claim.deadline_at } };
       } catch (e) {
-        if (extended) {
+        // Take the extension back only if no new bid was stored. A failure
+        // AFTER the insert (e.g. updating the invitation) keeps the bid, so it
+        // must keep the extension it earned too.
+        const now = await run<any>(
+          `SELECT id FROM proc.quotations
+            WHERE rfq_id = $1::uuid AND vendor_id = $2::uuid AND state = 'Submitted'
+            ORDER BY version DESC LIMIT 1`,
+          [invitation.rfq_id, expectedVendorId],
+        ).catch(() => null);
+        const stored = !!now && (now.rows[0]?.id ?? null) !== prevId;
+        if (extended && !stored) {
           await run(`SELECT proc.fn_auction_unclaim($1::uuid, $2::int)`, [invitation.rfq_id, Number(claim.extend_count)])
             .catch(() => undefined);
         }

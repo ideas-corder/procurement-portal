@@ -623,7 +623,13 @@ export class SupplierService {
                 q.version AS my_version, q.total_amount AS my_total,
                 -- Direct tenders are decided by procurement's approval on the tender;
                 -- more than one supplier may be approved (proc.rfq_approvals, 083).
-                (dec.id IS NOT NULL OR rf.awarded_vendor_id IS NOT NULL) AS decided,
+                -- A direct tender has no final close: procurement can approve
+                -- more suppliers later, so another supplier's approval does not
+                -- decide MY bid. It is decided for me only once I am approved.
+                CASE WHEN rf.pr_id IS NULL
+                     THEN EXISTS (SELECT 1 FROM proc.rfq_approvals ra WHERE ra.rfq_id = rf.id AND ra.vendor_id = $1::uuid)
+                          OR rf.awarded_vendor_id = $1::uuid
+                     ELSE (dec.id IS NOT NULL OR rf.awarded_vendor_id IS NOT NULL) END AS decided,
                 (rf.awarded_vendor_id = $1::uuid)
                 OR EXISTS (SELECT 1 FROM proc.rfq_approvals ra WHERE ra.rfq_id = rf.id AND ra.vendor_id = $1::uuid)
                 OR (dec.id IS NOT NULL AND (

@@ -100,6 +100,10 @@ check(sql(`SELECT state FROM proc.rfq WHERE id='${id}'`) === 'Awarded', 'tender 
 check(sql(`SELECT string_agg(v.legal_name || '=' || q.state, ',' ORDER BY v.legal_name) FROM proc.quotations q JOIN core.vendors v ON v.id=q.vendor_id WHERE q.rfq_id='${id}'`) === `${A.name}=Submitted,${B.name}=Awarded`, 'Bravo Awarded, Alpha still open for approval');
 d = await api(`/tenders/${id}`, { token: procurement });
 check(d.data.tender.status === 'Awarded' && d.data.tender.approvals?.length === 1 && d.data.tender.canApprove === true, 'detail: one approval, approving another still allowed');
+const midA = (await api('/supplier/tenders', { token: A.token })).data.myBids.find(b => b.rfqId === id);
+check(midA && midA.status !== 'Not selected' && midA.status !== 'Won', 'Alpha is not told "Not selected" while it can still be approved', midA);
+check(sql(`SELECT count(*) FROM core.email_outbox WHERE rfq_id='${id}' AND template='tender_approved'`) === '1', 'the refused second approval left no extra email');
+check(sql(`SELECT count(*) FROM proc.rfq_approvals a JOIN core.email_outbox o ON o.id = a.email_outbox_id WHERE a.rfq_id='${id}'`) === '1', 'the approval is linked to its email');
 const ap2 = await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: A.vendorId, ...MAIL } });
 check(ap2.status === 201, 'procurement approves Alpha too (more than one approval)', ap2.data);
 d = await api(`/tenders/${id}`, { token: procurement });

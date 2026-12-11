@@ -8,7 +8,7 @@ import { money } from './kit';
 
 export type Live = {
   serverNow: string; accepting: boolean; deadlineAt: string; originalDeadlineAt: string | null; currency: string;
-  biddingMode: 'sealed' | 'auction'; bidders: number; lowestTotal: number | null;
+  biddingMode: 'sealed' | 'auction'; bidders: number | null; lowestTotal: number | null;
   /** Staff get the extension rules; bidders get only minDecrementPct (they must not know the deadline can move). */
   auction: { windowMinutes?: number; extendByMinutes?: number; maxExtensions?: number; extensionsUsed?: number; minDecrementPct: number | null } | null;
   /** The bidder's own live total (supplier view only; no ranking is ever sent). */
@@ -87,7 +87,7 @@ export function AuctionLivePanel({ live, offset, banner }: { live: Live; offset:
       {staff && <div className="al-sub">{live.accepting ? `Closes ${new Date(live.deadlineAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })}` : 'Bidding has ended'}</div>}
       <div className="al-grid">
         <div className="al-cell"><div className="al-l">Lowest bid</div><div className="al-v" data-auction-lowest="">{live.lowestTotal === null ? '—' : money(live.lowestTotal, live.currency)}</div></div>
-        <div className="al-cell"><div className="al-l">Bidders</div><div className="al-v">{live.bidders}</div></div>
+        <div className="al-cell"><div className="al-l">Bidders</div><div className="al-v">{live.bidders ?? '—'}</div></div>
       </div>
       {staff && a && (
         <div className="al-rules">

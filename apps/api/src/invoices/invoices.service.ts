@@ -46,8 +46,8 @@ export class InvoicesService {
     const r = await this.db.query<any>(
       `SELECT ${ROW}
          FROM proc.supplier_invoices i
-         LEFT JOIN core.attachment_registry a ON a.id = i.attachment_id
-        WHERE i.vendor_id = $1::uuid AND i.attachment_id IS NOT NULL
+         JOIN core.attachment_registry a ON a.id = i.attachment_id AND a.status <> 'VOID'
+        WHERE i.vendor_id = $1::uuid
         ORDER BY i.created_at DESC`,
       [user.vendorId], { bypassRls: true },
     );
@@ -68,6 +68,16 @@ export class InvoicesService {
     try { amount = parseAmount(h.amount); } catch (e: any) { fail(e); }
     const ct = String(h.contentType ?? '').split(';')[0].trim().toLowerCase();
     if (ct !== 'application/pdf' || !/\.pdf$/i.test(fileName)) fail(new BadRequestException('Only PDF files are allowed.'));
+
+    // A row with no PDF older than 15 minutes is a half-finished upload (e.g.
+    // the API restarted mid-upload). It must not block its invoice number.
+    await this.db.query(
+      `DELETE FROM proc.supplier_invoices
+        WHERE vendor_id = $1::uuid AND attachment_id IS NULL
+          AND upper(btrim(invoice_number)) = upper(btrim($2))
+          AND created_at < now() - interval '15 minutes'`,
+      [user.vendorId, invNo], { bypassRls: true },
+    );
 
     // Insert first: the PDF hangs off this row (the attachment trigger checks the parent exists).
     const ins = await this.db.query<any>(
@@ -143,9 +153,8 @@ export class InvoicesService {
       `SELECT ${ROW}, v.legal_name AS supplier, v.vendor_code AS "supplierCode"
          FROM proc.supplier_invoices i
          JOIN core.vendors v ON v.id = i.vendor_id
-         LEFT JOIN core.attachment_registry a ON a.id = i.attachment_id
-        WHERE i.attachment_id IS NOT NULL
-          AND ($1 = '' OR i.po_number ILIKE '%' || $1 || '%' OR i.invoice_number ILIKE '%' || $1 || '%'
+         JOIN core.attachment_registry a ON a.id = i.attachment_id AND a.status <> 'VOID'
+        WHERE ($1 = '' OR i.po_number ILIKE '%' || $1 || '%' OR i.invoice_number ILIKE '%' || $1 || '%'
                OR v.legal_name ILIKE '%' || $1 || '%')
         ORDER BY i.created_at DESC
         LIMIT 500`,

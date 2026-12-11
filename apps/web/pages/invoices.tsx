@@ -20,12 +20,14 @@ export default function Invoices() {
     if (!ready) return;
     if (!session) { router.replace('/?next=%2Finvoices'); return; }
     if (!allowed) return;
+    // `stale` drops a slower answer to an older search.
+    let stale = false;
     const t = setTimeout(() => {
       api.get<{ invoices: Invoice[] }>(`/invoices${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`)
-        .then(r => { setRows(r.data.invoices); setErr(null); })
-        .catch(e => setErr(e.message));
+        .then(r => { if (!stale) { setRows(r.data.invoices); setErr(null); } })
+        .catch(e => { if (!stale) setErr(e.message); });
     }, 250);
-    return () => clearTimeout(t);
+    return () => { stale = true; clearTimeout(t); };
   }, [ready, session, allowed, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (

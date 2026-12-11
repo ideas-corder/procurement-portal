@@ -19,6 +19,11 @@ function sendFile(res: any, file: { stream: any; name: string; mimeType: string;
     `${inline ? 'inline' : 'attachment'}; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(file.name)}`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  // A file missing on disk must end the request, not hang it.
+  file.stream.on('error', () => {
+    if (!res.headersSent) res.status(404).json({ statusCode: 404, message: 'file not found' });
+    else res.destroy();
+  });
   file.stream.pipe(res);
 }
 
