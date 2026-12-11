@@ -618,6 +618,9 @@ export class TendersService {
       if (out.auction) out.auction = { minDecrementPct: out.auction.minDecrementPct };
       // A sealed tender tells a bidder nothing about the competition, not even how many.
       if (!isAuction) out.bidders = null;
+      // A bidder never sees another bidder's price – not even the lowest bid
+      // (user decision 2026-12-11). Only its own total, below.
+      out.lowestTotal = null;
       // Same rule as the supplier tender page: joined, or in one of its categories.
       const mine = await this.db.query<any>(
         `SELECT EXISTS (SELECT 1 FROM proc.rfq_invitations i WHERE i.rfq_id = $1::uuid AND i.vendor_id = $2::uuid) AS joined,

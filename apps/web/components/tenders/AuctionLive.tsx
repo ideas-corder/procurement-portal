@@ -86,7 +86,10 @@ export function AuctionLivePanel({ live, offset, banner }: { live: Live; offset:
       {/* Bidders: the timer and the numbers only – no explanations (decision 2026-12-11). */}
       {staff && <div className="al-sub">{live.accepting ? `Closes ${new Date(live.deadlineAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })}` : 'Bidding has ended'}</div>}
       <div className="al-grid">
-        <div className="al-cell"><div className="al-l">Lowest bid</div><div className="al-v" data-auction-lowest="">{live.lowestTotal === null ? '—' : money(live.lowestTotal, live.currency)}</div></div>
+        {/* Bidders never see another bidder's price, not even the lowest (user decision 2026-12-11): only their own bid. */}
+        {staff
+          ? <div className="al-cell"><div className="al-l">Lowest bid</div><div className="al-v" data-auction-lowest="">{live.lowestTotal === null ? '—' : money(live.lowestTotal, live.currency)}</div></div>
+          : <div className="al-cell"><div className="al-l">My bid</div><div className="al-v" data-auction-mine="">{live.me ? money(live.me.total, live.currency) : '—'}</div></div>}
         <div className="al-cell"><div className="al-l">Bidders</div><div className="al-v">{live.bidders ?? '—'}</div></div>
       </div>
       {staff && a && (

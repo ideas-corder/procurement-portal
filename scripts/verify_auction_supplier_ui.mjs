@@ -40,7 +40,8 @@ const errs = []; p.on('pageerror', e => errs.push(e.message));
 await p.goto(WEB + '/'); await p.fill('input[type=email]', A.email); await p.fill('input[type=password]', A.pw); await p.click('button[type=submit]'); await p.waitForTimeout(2500);
 await p.goto(`${WEB}/supplier/tenders/${id}`, { waitUntil: 'networkidle' });
 await p.waitForSelector('[data-auction-live]', { timeout: 20000 });
-check((await p.textContent('[data-auction-lowest]')).trim() === '—', 'live panel: no lowest bid yet');
+check(await p.locator('[data-auction-lowest]').count() === 0, 'live panel: no lowest bid for a bidder (decision 2026-12-11)');
+check((await p.textContent('[data-auction-mine]')).trim() === '—', 'live panel: my bid — before bidding');
 const c1 = await p.textContent('[data-auction-countdown]'); await p.waitForTimeout(2100);
 check(c1 !== await p.textContent('[data-auction-countdown]'), 'countdown ticks', c1);
 
@@ -49,13 +50,13 @@ await p.click('[data-prepare-bid]'); await p.waitForSelector('[data-bid-form]');
 await p.fill('[data-bid-price="1"]', '25000');
 await p.click('[data-review-bid]'); await p.click('[data-submit-bid]');
 await p.waitForSelector('[data-lower-bid]', { timeout: 20000 });
-await p.waitForFunction(() => /100,000/.test(document.querySelector('[data-auction-lowest]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
-check(/100,000/.test(await p.textContent('[data-auction-lowest]')), 'after bidding: lowest shows 100,000');
+await p.waitForFunction(() => /100,000/.test(document.querySelector('[data-auction-mine]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
+check(/100,000/.test(await p.textContent('[data-auction-mine]')), 'after bidding: my bid shows 100,000');
 
-// Bravo undercuts through the API -> Alpha's page shows the new lowest within a poll.
+// Bravo undercuts through the API -> Alpha's page must NOT show Bravo's price.
 await apiBid(B, 96000);
-await p.waitForFunction(() => /96,000/.test(document.querySelector('[data-auction-lowest]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
-check(/96,000/.test(await p.textContent('[data-auction-lowest]')), 'lowest shows 96,000');
+await p.waitForTimeout(6500); // one poll
+check(!/96,000/.test(await p.textContent('[data-auction-live]')) && !/96,000/.test(await p.textContent('body')), "Bravo's 96,000 is never shown to Alpha");
 await p.screenshot({ path: `${out}/au-supplier-2nd.png` });
 
 // Alpha lowers through the UI: form starts from 25,000; a higher total is blocked.
@@ -67,8 +68,8 @@ check(await p.locator('[data-bid-too-high]').count() === 1 && await p.isDisabled
 await p.fill('[data-bid-price="1"]', '23500');
 await p.click('[data-review-bid]'); await p.click('[data-submit-bid]');
 await p.waitForSelector('[data-lower-bid]', { timeout: 20000 });
-await p.waitForFunction(() => /94,000/.test(document.querySelector('[data-auction-lowest]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
-check(/94,000/.test(await p.textContent('[data-auction-lowest]')), 'Alpha lowers to 94,000 -> lowest shows 94,000');
+await p.waitForFunction(() => /94,000/.test(document.querySelector('[data-auction-mine]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
+check(/94,000/.test(await p.textContent('[data-auction-mine]')), 'Alpha lowers to 94,000 -> my bid shows 94,000');
 const panel = (await p.textContent('[data-auction-live]')).toLowerCase();
 check(await p.locator('[data-auction-rank]').count() === 0 && !/#\d|you are|rank|names are never|must be lower/.test(panel),
   'bidder panel: no rank, no rule text', panel.slice(0, 160));
