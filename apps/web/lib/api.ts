@@ -158,8 +158,8 @@ export async function downloadFile(attachmentId: string, fallbackName = 'attachm
   return downloadFrom(`/attachments/${attachmentId}/download`, fallbackName);
 }
 
-/** Same as downloadFile, for any authenticated file endpoint (e.g. an invoice PDF). */
-export async function downloadFrom(path: string, fallbackName = 'attachment'): Promise<void> {
+/** Fetch an authenticated file as a Blob, with the name the server gave it. */
+export async function fetchFileBlob(path: string, fallbackName = 'attachment'): Promise<{ blob: Blob; name: string }> {
   const TIMEOUT_MS = Number(process.env.NEXT_PUBLIC_API_TIMEOUT_MS || 20000);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
@@ -189,8 +189,11 @@ export async function downloadFrom(path: string, fallbackName = 'attachment'): P
   const disposition = res.headers.get('content-disposition') || '';
   const match = /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i.exec(disposition);
   const name = match ? decodeURIComponent(match[1] || match[2]) : fallbackName;
+  return { blob: await res.blob(), name };
+}
 
-  const blob = await res.blob();
+/** Save a Blob under a file name (object URL revoked straight after). */
+export function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -199,6 +202,12 @@ export async function downloadFrom(path: string, fallbackName = 'attachment'): P
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+/** Same as downloadFile, for any authenticated file endpoint (e.g. an invoice PDF). */
+export async function downloadFrom(path: string, fallbackName = 'attachment'): Promise<void> {
+  const { blob, name } = await fetchFileBlob(path, fallbackName);
+  saveBlob(blob, name);
 }
 
 export const api = {

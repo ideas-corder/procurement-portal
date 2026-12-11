@@ -124,6 +124,22 @@ export class AttachmentsService {
   }
 
   /**
+   * Read a raw body that carries `files` uploads back to back (e.g. a supplier
+   * invoice PDF followed by its PO PDF). The whole body is capped at `files`
+   * times the per-file ceiling; each part is checked again on its own when it
+   * is passed to uploadToParent() as a ready buffer (see bufferReq()).
+   */
+  async readMultiBody(req: any, files: number): Promise<Buffer> {
+    const lim = await this.limits.get();
+    return this.readBody(req, lim.perFileBytes * files);
+  }
+
+  /** Wrap bytes already read so uploadToParent() can take them like a request. */
+  static bufferReq(data: Buffer): any {
+    return { headers: { 'content-length': String(data.length) }, body: data, readable: false };
+  }
+
+  /**
    * POST /pr/:id/attachments — the write path.
    *
    * Order of operations, and why:

@@ -47,10 +47,14 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0
 const po1 = `PO-${String(run).padStart(9, '0')}`;
 const po2 = `PO-${String(run + 1).padStart(9, '0')}`;
 
-const upload = (token, { po = po1, no, amount = '1500.50', file = PDF, name = 'invoice.pdf', type = 'application/pdf' } = {}) =>
+const PO_PDF = Buffer.from('%PDF-1.4\n% purchase order\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+// Body = the invoice PDF then the PO PDF (mandatory since migration 088); x-invoice-bytes splits them.
+const upload = (token, { po = po1, no, amount = '1500.50', file = PDF, name = 'invoice.pdf', type = 'application/pdf',
+                         poFile = PO_PDF, poName = 'po.pdf' } = {}) =>
   api('/supplier/invoices', {
-    method: 'POST', token, raw: file,
-    headers: { 'content-type': type, 'x-file-name': encodeURIComponent(name), 'x-po-number': po, 'x-invoice-number': no, 'x-invoice-amount': amount },
+    method: 'POST', token, raw: poFile ? Buffer.concat([file, poFile]) : file,
+    headers: { 'content-type': type, 'x-file-name': encodeURIComponent(name), 'x-po-number': po, 'x-invoice-number': no, 'x-invoice-amount': amount,
+               ...(poFile ? { 'x-invoice-bytes': String(file.length), 'x-po-file-name': encodeURIComponent(poName) } : {}) },
   });
 
 const a = await supplier('Alpha');
@@ -69,6 +73,11 @@ for (const amt of ['0', '-5', 'abc', '12.345', '']) {
 check((await upload(a.token, { no: `INV-${run}-png`, file: PNG, name: 'x.png', type: 'image/png' })).status === 400, 'a PNG is refused (PDF only)');
 const fake = await upload(a.token, { no: `INV-${run}-fake`, file: PNG, name: 'fake.pdf' });
 check(fake.status === 400 && /PDF/.test(fake.data?.message ?? ''), 'a non-PDF renamed to .pdf is refused (content check)', fake.data);
+const noPo = await upload(a.token, { no: `INV-${run}-nopo`, poFile: null });
+check(noPo.status === 400 && /purchase order/i.test(noPo.data?.message ?? ''), 'an invoice without the PO PDF is refused', noPo.data);
+const pngPo = await upload(a.token, { no: `INV-${run}-pngpo`, poFile: PNG, poName: 'po.pdf' });
+check(pngPo.status === 400 && /purchase order/i.test(pngPo.data?.message ?? ''), 'a PO file that is not a PDF is refused', pngPo.data);
+check((await upload(a.token, { no: `INV-${run}-popng`, poName: 'po.png' })).status === 400, 'a PO file not named .pdf is refused');
 check(sql(`SELECT count(*) FROM proc.supplier_invoices WHERE invoice_number LIKE 'INV-${run}-%'`) === '0', 'no invoice row is left behind by a refused upload');
 
 console.log('== upload ==');
@@ -88,6 +97,10 @@ check(sql(`SELECT count(*) FROM proc.supplier_invoices WHERE invoice_number ILIK
 const mine = await api('/supplier/invoices', { token: a.token });
 check(mine.status === 200 && mine.data.invoices.length === 4, 'supplier sees its 4 invoices', mine.data);
 check(mine.data.invoices.every(x => x.hasPdf && x.fileName), 'each has its PDF');
+check(mine.data.invoices.every(x => x.hasPoPdf && x.poFileName === 'po.pdf'), 'each has its PO PDF too');
+const popdf = await api(`/supplier/invoices/${i1.data.id}/pdf?which=po`, { token: a.token });
+check(popdf.status === 200 && popdf.buf.equals(PO_PDF), 'supplier opens the PO PDF (the right bytes)');
+check((await api(`/supplier/invoices/${i1.data.id}/pdf`, { token: a.token })).buf.equals(PDF), 'the invoice PDF is the invoice bytes');
 const pdf = await api(`/supplier/invoices/${i1.data.id}/pdf`, { token: a.token });
 check(pdf.status === 200 && pdf.type === 'application/pdf' && pdf.buf.subarray(0, 5).toString() === '%PDF-', 'supplier opens its own PDF');
 
@@ -113,8 +126,12 @@ check((await api('/invoices', { token: a.token })).status === 403, 'a supplier c
 const fin = await login('finance@pakboxes.pk');
 const fpdf = await api(`/invoices/${i3.data.id}/pdf`, { token: fin });
 check(fpdf.status === 200 && fpdf.buf.subarray(0, 5).toString() === '%PDF-', 'finance opens a supplier PDF');
+check((await api(`/invoices/${i3.data.id}/pdf?which=po`, { token: fin })).buf?.equals(PO_PDF), 'finance opens the PO PDF');
+const same = await upload(a.token, { po: po2, no: `INV-${run}-samename`, amount: '77', poName: 'invoice.pdf' });
+check(same.status === 201, 'both files named invoice.pdf: accepted', same.data);
+check(sql(`SELECT a.name || '|' || p.name FROM proc.supplier_invoices i JOIN core.attachment_registry a ON a.id=i.attachment_id JOIN core.attachment_registry p ON p.id=i.po_attachment_id WHERE i.id='${same.data.id}'`) === 'invoice.pdf|PO_invoice.pdf', 'same names kept apart (PO_ prefix), neither replaced');
 check((await api(`/invoices?q=${po2}`, { token: fin })).data.invoices.length >= 1, 'search by PO number works');
-check(sql(`SELECT count(*) FROM audit.audit_log WHERE entity='proc.supplier_invoices' AND action='create' AND after->>'invoice_number' LIKE 'INV-${run}-%'`) === '5', 'every upload is audited');
+check(sql(`SELECT count(*) FROM audit.audit_log WHERE entity='proc.supplier_invoices' AND action='create' AND after->>'invoice_number' LIKE 'INV-${run}-%'`) === '6', 'every upload is audited');
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILURES'}  pass=${pass} fail=${fail}`);
 process.exit(fail ? 1 : 0);

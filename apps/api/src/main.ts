@@ -93,7 +93,7 @@ async function bootstrap() {
     // upload (vendor-portal.controller.ts reads the same two headers).
     allowedHeaders: ['content-type', 'authorization', 'x-file-name', 'x-file-kind',
       // Supplier invoice upload (F2): the PDF is the body, the fields ride in headers.
-      'x-po-number', 'x-invoice-number', 'x-invoice-amount'],
+      'x-po-number', 'x-invoice-number', 'x-invoice-amount', 'x-invoice-bytes', 'x-po-file-name'],
   });
 
   // Global filter: log every thrown error to disk.

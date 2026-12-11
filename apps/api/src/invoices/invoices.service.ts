@@ -27,7 +27,10 @@ function parseAmount(raw: unknown): number {
 const ROW = `i.id, i.po_number AS "poNumber", i.invoice_number AS "invoiceNumber",
              i.amount::text AS amount, i.currency, i.created_at AS "createdAt",
              (i.attachment_id IS NOT NULL) AS "hasPdf",
-             a.name AS "fileName", a.size_bytes AS "fileSize"`;
+             a.name AS "fileName", a.size_bytes AS "fileSize",
+             (po.id IS NOT NULL) AS "hasPoPdf", po.name AS "poFileName", po.size_bytes AS "poFileSize"`;
+/** The PO PDF (migration 088); rows from before it have none. */
+const PO_JOIN = `LEFT JOIN core.attachment_registry po ON po.id = i.po_attachment_id AND po.status <> 'VOID'`;
 
 /**
  * Supplier invoices (F2). A supplier uploads an invoice against a PO number;
@@ -47,6 +50,7 @@ export class InvoicesService {
       `SELECT ${ROW}
          FROM proc.supplier_invoices i
          JOIN core.attachment_registry a ON a.id = i.attachment_id AND a.status <> 'VOID'
+         ${PO_JOIN}
         WHERE i.vendor_id = $1::uuid
         ORDER BY i.created_at DESC`,
       [user.vendorId], { bypassRls: true },
@@ -56,7 +60,11 @@ export class InvoicesService {
 
   async upload(
     user: InvoiceUser, req: any,
-    h: { fileName?: string; contentType?: string; po?: string; invoiceNumber?: string; amount?: string },
+    h: {
+      fileName?: string; contentType?: string; po?: string; invoiceNumber?: string; amount?: string;
+      /** The body is the invoice PDF then the PO PDF; this many bytes are the invoice. */
+      invoiceBytes?: string; poFileName?: string;
+    },
   ) {
     const fail = (e: Error): never => { req.resume?.(); throw e; };
     const po = String(h.po ?? '').trim().toUpperCase();
@@ -68,6 +76,20 @@ export class InvoicesService {
     try { amount = parseAmount(h.amount); } catch (e: any) { fail(e); }
     const ct = String(h.contentType ?? '').split(';')[0].trim().toLowerCase();
     if (ct !== 'application/pdf' || !/\.pdf$/i.test(fileName)) fail(new BadRequestException('Only PDF files are allowed.'));
+    // The purchase order PDF is mandatory (migration 088).
+    let poName = String(h.poFileName ?? '').trim();
+    const invBytes = Number(h.invoiceBytes);
+    if (!poName || !Number.isInteger(invBytes) || invBytes < 1) fail(new BadRequestException('Attach the purchase order PDF.'));
+    if (!/\.pdf$/i.test(poName)) fail(new BadRequestException('The purchase order must be a PDF file.'));
+    // Two files of the same name on one invoice would replace each other.
+    if (poName.toLowerCase() === fileName.toLowerCase()) poName = `PO_${poName}`;
+
+    const body = await this.attachments.readMultiBody(req, 2);
+    if (invBytes >= body.length) throw new BadRequestException('Attach the purchase order PDF.');
+    const invoicePdf = body.subarray(0, invBytes);
+    const poPdf = body.subarray(invBytes);
+    if (isPdf(invoicePdf)) throw new BadRequestException('The invoice must be a PDF file.');
+    if (isPdf(poPdf)) throw new BadRequestException('The purchase order must be a PDF file.');
 
     // A row with no PDF older than 15 minutes is a half-finished upload (e.g.
     // the API restarted mid-upload). It must not block its invoice number.
@@ -90,22 +112,18 @@ export class InvoicesService {
     if (ins.rows.length === 0) fail(new ConflictException(`Invoice number ${invNo} is already used.`));
     const id = String(ins.rows[0].id);
 
-    let up: any;
+    // Store both PDFs, then link both in one statement. If anything fails the
+    // row would block its invoice number while showing nowhere, so remove it
+    // and let the supplier upload again.
     try {
-      up = await this.attachments.uploadToParent(
-        'invoice', id, user.id, user.role, user.costCenterIds, req, fileName, 'application/pdf', undefined, isPdf,
+      const put = (data: Buffer, name: string) => this.attachments.uploadToParent(
+        'invoice', id, user.id, user.role, user.costCenterIds, AttachmentsService.bufferReq(data), name, 'application/pdf', undefined, isPdf,
       );
-    } catch (e) {
-      await this.db.query(`DELETE FROM proc.supplier_invoices WHERE id = $1::uuid`, [id], { bypassRls: true }).catch(() => undefined);
-      throw e;
-    }
-
-    // Link the PDF. If this fails the row would block its invoice number while
-    // showing nowhere, so remove it and let the supplier upload again.
-    try {
+      const up = await put(invoicePdf, fileName);
+      const upPo = await put(poPdf, poName);
       await this.db.query(
-        `UPDATE proc.supplier_invoices SET attachment_id = $2::uuid WHERE id = $1::uuid`,
-        [id, up.attachment_id], { bypassRls: true },
+        `UPDATE proc.supplier_invoices SET attachment_id = $2::uuid, po_attachment_id = $3::uuid WHERE id = $1::uuid`,
+        [id, up.attachment_id, upPo.attachment_id], { bypassRls: true },
       );
     } catch (e) {
       await this.db.query(`DELETE FROM proc.supplier_invoices WHERE id = $1::uuid`, [id], { bypassRls: true }).catch(() => undefined);
@@ -132,13 +150,19 @@ export class InvoicesService {
     };
   }
 
-  async myPdf(user: InvoiceUser, id: string) {
+  async myPdf(user: InvoiceUser, id: string, which?: string) {
     const r = await this.db.query<any>(
-      `SELECT attachment_id FROM proc.supplier_invoices WHERE id = $1::uuid AND vendor_id = $2::uuid`,
+      `SELECT attachment_id, po_attachment_id FROM proc.supplier_invoices WHERE id = $1::uuid AND vendor_id = $2::uuid`,
       [id, user.vendorId], { bypassRls: true },
     );
-    if (!r.rows[0]?.attachment_id) throw new NotFoundException('invoice not found');
-    return this.attachments.openFile(String(r.rows[0].attachment_id));
+    return this.openOne(r.rows[0], which);
+  }
+
+  /** which = 'po' for the purchase order PDF, anything else for the invoice PDF. */
+  private openOne(row: any, which?: string) {
+    const att = which === 'po' ? row?.po_attachment_id : row?.attachment_id;
+    if (!att) throw new NotFoundException(which === 'po' ? 'no purchase order PDF on this invoice' : 'invoice not found');
+    return this.attachments.openFile(String(att));
   }
 
   // ── staff (view_invoices) ──────────────────────────────────────────────────
@@ -154,6 +178,7 @@ export class InvoicesService {
          FROM proc.supplier_invoices i
          JOIN core.vendors v ON v.id = i.vendor_id
          JOIN core.attachment_registry a ON a.id = i.attachment_id AND a.status <> 'VOID'
+         ${PO_JOIN}
         WHERE ($1 = '' OR i.po_number ILIKE '%' || $1 || '%' OR i.invoice_number ILIKE '%' || $1 || '%'
                OR v.legal_name ILIKE '%' || $1 || '%')
         ORDER BY i.created_at DESC
@@ -163,12 +188,11 @@ export class InvoicesService {
     return { invoices: r.rows };
   }
 
-  async staffPdf(user: InvoiceUser, id: string) {
+  async staffPdf(user: InvoiceUser, id: string, which?: string) {
     this.assertView(user);
     const r = await this.db.query<any>(
-      `SELECT attachment_id FROM proc.supplier_invoices WHERE id = $1::uuid`, [id], { bypassRls: true },
+      `SELECT attachment_id, po_attachment_id FROM proc.supplier_invoices WHERE id = $1::uuid`, [id], { bypassRls: true },
     );
-    if (!r.rows[0]?.attachment_id) throw new NotFoundException('invoice not found');
-    return this.attachments.openFile(String(r.rows[0].attachment_id));
+    return this.openOne(r.rows[0], which);
   }
 }

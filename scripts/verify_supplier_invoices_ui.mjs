@@ -46,6 +46,8 @@ await call('/auth/set-password', { method: 'POST', body: { token: ap.data.passwo
 const pdf1 = join(tmpdir(), `inv1-${run}.pdf`);
 const pdf2 = join(tmpdir(), `inv2-${run}.pdf`);
 const txt = join(tmpdir(), `inv-${run}.txt`);
+const poPdf = join(tmpdir(), `po-${run}.pdf`);
+writeFileSync(poPdf, `%PDF-1.4 purchase order ${run}\n%%EOF\n`);
 writeFileSync(pdf1, `%PDF-1.4 invoice one ${run}\n%%EOF\n`);
 writeFileSync(pdf2, `%PDF-1.4 invoice two ${run}\n%%EOF\n`);
 writeFileSync(txt, 'not a pdf');
@@ -55,7 +57,8 @@ const errors = [];
 async function as(email, password = 'demo') {
   const s = await session(email, password);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 950 }, acceptDownloads: true });
-  if (s) await ctx.addInitScript((x) => localStorage.setItem('pk_session', JSON.stringify(x)), s);
+  // Runs in every frame; a PDF preview frame (blob:) has no localStorage.
+  if (s) await ctx.addInitScript((x) => { try { localStorage.setItem('pk_session', JSON.stringify(x)); } catch { /* blob: frame */ } }, s);
   const p = await ctx.newPage();
   p.on('pageerror', (e) => { if (!/Abort fetching component/.test(e.message)) errors.push(`${email}: ${e.message}`); });
   return p;
@@ -71,7 +74,7 @@ await vp.waitForSelector('[data-inv-empty]', { timeout: 15000 });
 check(true, 'empty list shows "No invoices yet"');
 
 await vp.click('[data-inv-submit]');
-check(await vp.locator('[data-inv-err]').count() === 4, 'empty form: 4 field errors, nothing sent');
+check(await vp.locator('[data-inv-err]').count() === 5, 'empty form: 5 field errors (PO PDF too), nothing sent');
 
 await vp.fill('[data-inv-po]', 'PO-12345');
 await vp.fill('[data-inv-no]', `INV-${run}-1`);
@@ -81,8 +84,19 @@ await vp.click('[data-inv-submit]');
 check((await vp.textContent('[data-inv-err="po"]'))?.includes('PO-000155563'), 'bad PO shows the format');
 check((await vp.textContent('[data-inv-err="file"]'))?.includes('PDF only'), 'a text file: PDF only');
 
+check((await vp.textContent('[data-inv-err="poFile"]'))?.includes('Required'), 'the purchase order PDF is mandatory');
+
 await vp.fill('[data-inv-po]', PO.toLowerCase());
 await vp.setInputFiles('[data-inv-file]', pdf1);
+await vp.waitForSelector('[data-inv-preview] [data-pdf-frame="invoice"]', { timeout: 10000 });
+check(true, 'the selected invoice PDF is previewed before upload');
+await vp.setInputFiles('[data-inv-po-file]', poPdf);
+await vp.waitForSelector('[data-inv-preview] [data-pdf-tab="po"]', { timeout: 10000 });
+await vp.click('[data-inv-preview] [data-pdf-tab="po"]');
+await vp.waitForSelector('[data-inv-preview] [data-pdf-frame="po"]', { timeout: 10000 });
+const poShown = await vp.textContent('[data-inv-preview] [data-pdf-name]');
+check(poShown.includes(`po-${run}.pdf`), 'switching to the PO tab previews the PO PDF', poShown);
+await vp.screenshot({ path: `${SHOTS}/inv0-preview.png`, fullPage: true });
 await vp.click('[data-inv-submit]');
 await vp.waitForSelector('[data-inv-ok]', { timeout: 20000 });
 check((await vp.textContent('[data-inv-ok]')).includes(`INV-${run}-1`), 'first invoice uploaded (lower-case PO accepted as upper case)');
@@ -95,6 +109,7 @@ await vp.fill('[data-inv-po]', PO);
 await vp.fill('[data-inv-no]', `INV-${run}-2`);
 await vp.fill('[data-inv-amount]', '25000');
 await vp.setInputFiles('[data-inv-file]', pdf2);
+await vp.setInputFiles('[data-inv-po-file]', poPdf);
 await vp.waitForSelector('[data-inv-warn]', { timeout: 5000 });
 check((await vp.textContent('[data-inv-warn]')).includes(`INV-${run}-1`), 'same PO + same amount: a warning before upload');
 await vp.screenshot({ path: `${SHOTS}/inv1-warning.png`, fullPage: true });
@@ -108,14 +123,22 @@ await vp.fill('[data-inv-po]', PO);
 await vp.fill('[data-inv-no]', `inv-${run}-1`);
 await vp.fill('[data-inv-amount]', '10');
 await vp.setInputFiles('[data-inv-file]', pdf2);
+await vp.setInputFiles('[data-inv-po-file]', poPdf);
 await vp.click('[data-inv-submit]');
 check((await vp.textContent('[data-inv-err="no"]'))?.includes('already used'), 'a used invoice number is refused');
 check(await vp.locator('[data-inv-list] tbody tr').count() === 2, 'still 2 invoices');
 await vp.screenshot({ path: `${SHOTS}/inv2-supplier.png`, fullPage: true });
 
+await vp.locator(`[data-inv-row="INV-${run}-1"] [data-inv-po-pdf]`).click();
+await vp.waitForSelector('[data-inv-viewer] [data-pdf-frame="po"]', { timeout: 15000 });
+check(await vp.locator('[data-inv-viewer] [data-pdf-tab]').count() === 2, 'viewer: the PO PDF opens in the page, with an Invoice PDF tab too');
+await vp.screenshot({ path: `${SHOTS}/inv2b-viewer.png` });
+await vp.click('[data-inv-viewer] [data-pdf-tab="invoice"]');
+await vp.waitForSelector('[data-inv-viewer] [data-pdf-frame="invoice"]', { timeout: 15000 });
 const dl = vp.waitForEvent('download', { timeout: 15000 });
-await vp.locator(`[data-inv-row="INV-${run}-1"] [data-inv-pdf]`).click();
-check((await dl).suggestedFilename().endsWith('.pdf'), 'supplier downloads its PDF');
+await vp.click('[data-inv-viewer] [data-pdf-download]');
+check((await dl).suggestedFilename().endsWith('.pdf'), 'supplier downloads its PDF from the viewer');
+await vp.click('[data-inv-viewer-close]');
 
 console.log('\n== finance: Supplier invoices ==');
 const fp = await as('finance@pakboxes.pk');
@@ -126,9 +149,15 @@ await fp.waitForSelector(`[data-inv-row="INV-${run}-2"]`, { timeout: 20000 });
 const two = await fp.waitForFunction(() => document.querySelectorAll('[data-inv-list] tbody tr').length === 2, null, { timeout: 15000 }).then(() => true, () => false);
 check(two, 'search by supplier: finance sees both invoices of the supplier');
 check((await fp.textContent('[data-inv-list]')).includes(VENDOR), 'with the supplier name');
-const dl2 = fp.waitForEvent('download', { timeout: 15000 });
 await fp.locator(`[data-inv-row="INV-${run}-2"] [data-inv-pdf]`).click();
-check((await dl2).suggestedFilename().endsWith('.pdf'), 'finance downloads the PDF');
+await fp.waitForSelector('[data-inv-viewer] [data-pdf-frame="invoice"]', { timeout: 15000 });
+const dl2 = fp.waitForEvent('download', { timeout: 15000 });
+await fp.click('[data-inv-viewer] [data-pdf-download]');
+check((await dl2).suggestedFilename().endsWith('.pdf'), 'finance views and downloads the invoice PDF');
+await fp.click('[data-inv-viewer] [data-pdf-tab="po"]');
+await fp.waitForSelector('[data-inv-viewer] [data-pdf-frame="po"]', { timeout: 15000 });
+check((await fp.textContent('[data-inv-viewer] [data-pdf-name]')).includes('.pdf'), 'finance views the PO PDF');
+await fp.click('[data-inv-viewer-close]');
 await fp.screenshot({ path: `${SHOTS}/inv3-finance.png`, fullPage: true });
 
 console.log('\n== no permission ==');

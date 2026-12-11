@@ -44,7 +44,7 @@ export default function Invoices() {
           {!rows && !err && <div className="tp-empty">Loading…</div>}
           {rows && (rows.length === 0
             ? <div className="tp-empty" data-inv-empty="">No invoices found</div>
-            : <InvoiceTable rows={rows} showSupplier pdfPath={i => `/invoices/${i.id}/pdf`} />)}
+            : <InvoiceTable rows={rows} showSupplier base="/invoices" />)}
         </>
       )}
     </Shell>

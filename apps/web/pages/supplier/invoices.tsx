@@ -2,14 +2,15 @@
 // see the invoices already uploaded.
 //
 // Rules (checked here and again by the API): PO number PO-#########, invoice
-// number unique, PDF only, amount above 0. The same PO may carry several
+// number unique, two PDFs (the invoice AND the purchase order, both
+// mandatory), amount above 0. The same PO may carry several
 // invoices; the same PO with the same amount only shows a warning.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/router';
 import Shell from '../../components/Shell';
 import { api, uploadFile } from '../../lib/api';
-import { type Invoice, INVOICE_NO_RE, InvoiceTable, PO_RE, fmtAmount } from '../../components/invoices';
+import { type Invoice, INVOICE_NO_RE, InvoiceTable, PO_RE, PdfPane, fmtAmount, fmtSize } from '../../components/invoices';
 import { useSession } from '../../lib/session';
 
 const AMOUNT_RE = /^\d{1,13}(\.\d{1,2})?$/;
@@ -25,12 +26,14 @@ export default function SupplierInvoices() {
   const [no, setNo] = useState('');
   const [amount, setAmount] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const [poFile, setPoFile] = useState<File | null>(null);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
   const [serverWarn, setServerWarn] = useState<string | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const poFileRef = useRef<HTMLInputElement>(null);
   // Editing the form again clears the last upload's messages.
   const edit = <T,>(set: (v: T) => void) => (v: T) => { set(v); setOk(null); setServerWarn(null); setFormErr(null); };
 
@@ -53,8 +56,10 @@ export default function SupplierInvoices() {
     amount: !amt ? 'Required' : !AMOUNT_RE.test(amt) || !(Number(amt) > 0) ? 'Enter an amount above 0' : null,
     file: !file ? 'Required'
       : !(file.type === 'application/pdf' && /\.pdf$/i.test(file.name)) ? 'PDF only' : null,
+    poFile: !poFile ? 'Required'
+      : !(poFile.type === 'application/pdf' && /\.pdf$/i.test(poFile.name)) ? 'PDF only' : null,
   };
-  const valid = !errors.po && !errors.no && !errors.amount && !errors.file;
+  const valid = !errors.po && !errors.no && !errors.amount && !errors.file && !errors.poFile;
 
   // Same PO + same amount: warn, never block.
   const sameAmount = useMemo(() => {
@@ -64,17 +69,23 @@ export default function SupplierInvoices() {
 
   const submit = async () => {
     setTouched(true); setOk(null); setServerWarn(null); setFormErr(null);
-    if (!valid || !file) return;
+    if (!valid || !file || !poFile) return;
     setBusy(true);
     try {
-      const r = await uploadFile('/supplier/invoices', file, {
+      // One request: the invoice PDF then the PO PDF; x-invoice-bytes splits them.
+      const both = new File([file, poFile], file.name, { type: 'application/pdf' });
+      const r = await uploadFile('/supplier/invoices', both, {
         fileName: encodeURIComponent(file.name), contentType: 'application/pdf',
-        headers: { 'x-po-number': poN, 'x-invoice-number': no.trim(), 'x-invoice-amount': amt },
+        headers: {
+          'x-po-number': poN, 'x-invoice-number': no.trim(), 'x-invoice-amount': amt,
+          'x-invoice-bytes': String(file.size), 'x-po-file-name': encodeURIComponent(poFile.name),
+        },
       });
       setOk(`Invoice ${r.invoiceNumber} uploaded.`);
       setServerWarn(r.duplicateAmountWarning ?? null);
-      setPo(''); setNo(''); setAmount(''); setFile(null); setTouched(false);
+      setPo(''); setNo(''); setAmount(''); setFile(null); setPoFile(null); setTouched(false);
       if (fileRef.current) fileRef.current.value = '';
+      if (poFileRef.current) poFileRef.current.value = '';
       await load();
     } catch (e: any) {
       setFormErr(e.message);
@@ -88,36 +99,60 @@ export default function SupplierInvoices() {
 
   return (
     <Shell title="My invoices" screenId="supplier-invoices">
-      <div className="card" style={{ maxWidth: 820, marginBottom: 18 }} data-inv-form="">
+      <div className="card" style={{ marginBottom: 18 }} data-inv-form="">
         <div className="card-b">
           <div className="lbl" style={{ fontWeight: 700, marginBottom: 10 }}>Upload invoice</div>
-          <div className="field-row">
-            <label className="field">
-              <span className="lbl">PO number *</span>
-              <input type="text" value={po} maxLength={12} placeholder="PO-000155563"
-                     onChange={e => edit(setPo)(e.target.value)} onBlur={() => setPo(p => p.trim().toUpperCase())} data-inv-po="" />
-              {show('po')}
-            </label>
-            <label className="field">
-              <span className="lbl">Invoice number *</span>
-              <input type="text" value={no} maxLength={50} onChange={e => edit(setNo)(e.target.value)} data-inv-no="" />
-              {show('no')}
-            </label>
+          <div className="xl-wrap" style={{ marginBottom: 12 }}>
+            <table className="xl-sheet inv-entry">
+              <thead>
+                <tr>
+                  <th>PO number *</th>
+                  <th>Invoice number *</th>
+                  <th className="num">Amount (PKR) *</th>
+                  <th>Invoice PDF *</th>
+                  <th>Purchase order PDF *</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="in"><input type="text" value={po} maxLength={12} placeholder="PO-000155563" style={{ textAlign: 'left' }}
+                         onChange={e => edit(setPo)(e.target.value)} onBlur={() => setPo(p => p.trim().toUpperCase())} data-inv-po="" /></td>
+                  <td className="in"><input type="text" value={no} maxLength={50} style={{ textAlign: 'left' }}
+                         onChange={e => edit(setNo)(e.target.value)} data-inv-no="" /></td>
+                  <td className="in"><input type="text" inputMode="decimal" value={amount} placeholder="0.00"
+                         onChange={e => edit(setAmount)(e.target.value)} data-inv-amount="" /></td>
+                  <td className="file">
+                    <label className="inv-pick">
+                      <input ref={fileRef} type="file" accept="application/pdf,.pdf" style={{ display: 'none' }}
+                             onChange={e => edit(setFile)(e.target.files?.[0] ?? null)} data-inv-file="" />
+                      {file ? <><b data-inv-file-name="">{file.name}</b> <span className="text-mute">{fmtSize(file.size)}</span></> : <span className="text-mute">Choose PDF…</span>}
+                    </label>
+                  </td>
+                  <td className="file">
+                    <label className="inv-pick">
+                      <input ref={poFileRef} type="file" accept="application/pdf,.pdf" style={{ display: 'none' }}
+                             onChange={e => edit(setPoFile)(e.target.files?.[0] ?? null)} data-inv-po-file="" />
+                      {poFile ? <><b data-inv-po-file-name="">{poFile.name}</b> <span className="text-mute">{fmtSize(poFile.size)}</span></> : <span className="text-mute">Choose PDF…</span>}
+                    </label>
+                  </td>
+                </tr>
+                {touched && (errors.po || errors.no || errors.amount || errors.file || errors.poFile) && (
+                  <tr className="inv-errs">
+                    <td>{show('po')}</td><td>{show('no')}</td><td className="num">{show('amount')}</td><td>{show('file')}</td><td>{show('poFile')}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
-          <div className="field-row">
-            <label className="field">
-              <span className="lbl">Invoice amount (PKR) *</span>
-              <input type="text" inputMode="decimal" value={amount} placeholder="0.00"
-                     onChange={e => edit(setAmount)(e.target.value)} data-inv-amount="" />
-              {show('amount')}
-            </label>
-            <label className="field">
-              <span className="lbl">Invoice PDF *</span>
-              <input ref={fileRef} type="file" accept="application/pdf,.pdf"
-                     onChange={e => edit(setFile)(e.target.files?.[0] ?? null)} data-inv-file="" />
-              {show('file')}
-            </label>
-          </div>
+
+          {(file || poFile) && (
+            <div style={{ marginBottom: 12 }} data-inv-preview="">
+              <PdfPane key={`${file?.name}|${file?.size}|${poFile?.name}|${poFile?.size}`} height={460} files={[
+                { key: 'invoice', label: 'Invoice PDF', file },
+                { key: 'po', label: 'Purchase order PDF', file: poFile },
+              ]} />
+            </div>
+          )}
 
           {sameAmount && (
             <div className="alert warn" style={{ marginBottom: 12 }} data-inv-warn="">
@@ -139,7 +174,7 @@ export default function SupplierInvoices() {
       {list && (list.length === 0 ? (
         <div className="tp-empty" data-inv-empty="">No invoices yet</div>
       ) : (
-        <InvoiceTable rows={list} pdfPath={i => `/supplier/invoices/${i.id}/pdf`} />
+        <InvoiceTable rows={list} base="/supplier/invoices" />
       ))}
     </Shell>
   );

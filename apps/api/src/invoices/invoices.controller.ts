@@ -35,22 +35,28 @@ export class SupplierInvoicesController {
   @Get()
   list(@Req() req: any) { return this.svc.listMine(u(req)); }
 
-  /** POST /supplier/invoices — body: the PDF; headers x-file-name, x-po-number, x-invoice-number, x-invoice-amount. */
+  /**
+   * POST /supplier/invoices — body: the invoice PDF followed by the PO PDF.
+   * Headers: x-file-name (invoice), x-invoice-bytes (its length), x-po-file-name,
+   * x-po-number, x-invoice-number, x-invoice-amount.
+   */
   @Post()
   upload(
     @Req() req: any,
     @Headers('x-file-name') fileName: string, @Headers('content-type') contentType: string,
     @Headers('x-po-number') po: string, @Headers('x-invoice-number') invoiceNumber: string,
     @Headers('x-invoice-amount') amount: string,
+    @Headers('x-invoice-bytes') invoiceBytes: string, @Headers('x-po-file-name') poFileName: string,
   ) {
     return this.svc.upload(u(req), req, {
       fileName: safeDecode(fileName), contentType, po, invoiceNumber, amount,
+      invoiceBytes, poFileName: safeDecode(poFileName),
     });
   }
 
   @Get(':id/pdf')
-  async pdf(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any, @Res() res: any) {
-    sendPdf(res, await this.svc.myPdf(u(req), id));
+  async pdf(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any, @Res() res: any, @Query('which') which?: string) {
+    sendPdf(res, await this.svc.myPdf(u(req), id, which));
   }
 }
 
@@ -64,7 +70,7 @@ export class InvoicesController {
   list(@Req() req: any, @Query('q') q?: string) { return this.svc.listAll(u(req), q); }
 
   @Get(':id/pdf')
-  async pdf(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any, @Res() res: any) {
-    sendPdf(res, await this.svc.staffPdf(u(req), id));
+  async pdf(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any, @Res() res: any, @Query('which') which?: string) {
+    sendPdf(res, await this.svc.staffPdf(u(req), id, which));
   }
 }

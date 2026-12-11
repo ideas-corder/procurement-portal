@@ -10,6 +10,7 @@ const DEV = process.env.NODE_ENV !== 'production';
  *   - inline styles (React style={} props, Mermaid's SVG) and the Google Fonts
  *     stylesheet imported in styles/globals.css; font files from gstatic;
  *   - images from itself, data: and blob: (downloads are built as blob: URLs);
+ *   - PDF previews in an iframe from blob: URLs;
  *   - network calls to itself (dev hot-reload websocket is covered by 'self')
  *     and to the API.
  * Nothing may frame the app (clickjacking), and forms may only post to itself.
@@ -23,6 +24,8 @@ function contentSecurityPolicy() {
     `img-src 'self' data: blob: ${API_BASE}`,
     `connect-src 'self' ${API_BASE}`,
     "object-src 'none'",
+    // PDF previews (invoice + PO) are shown in an iframe from a blob: URL.
+    "frame-src 'self' blob:",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
