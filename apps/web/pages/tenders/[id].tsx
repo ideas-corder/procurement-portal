@@ -18,12 +18,14 @@ type Bid = {
   submittedAt: string | null; state: string | null; total: number | null; currency: string;
   leadTimeDays: number | null; warrantyMonths: number | null; paymentTerms: string | null;
   attachments: Array<{ id: string; name: string }>;
+  approved: boolean; approvedAt: string | null; email: string | null;
 };
 type Detail = {
   tender: Tender & {
     sealed: boolean; direct: boolean; prId: string | null;
     approvedVendorId: string | null; approvedVendor: string | null; approvedAt: string | null;
     approvalNote: string | null; canApprove: boolean;
+    approvals: Array<{ vendorId: string; vendorName: string; approvedAt: string; note: string | null }>;
   };
   bids: Bid[];
 };
@@ -37,7 +39,17 @@ export default function TenderDetail() {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Bid | null>(null);
-  const [note, setNote] = useState('');
+  // The approval email, pre-written when the popup opens and editable.
+  const [mailSubject, setMailSubject] = useState('');
+  const [mailBody, setMailBody] = useState('');
+  function openApprove(b: Bid) {
+    if (!d) return;
+    const t = d.tender;
+    setErr(null);
+    setMailSubject(`Your bid for ${t.title} (${t.rfqNumber}) is approved`);
+    setMailBody(`Dear ${b.vendorName},\n\nYour bid for ${t.title} (${t.rfqNumber}) has been approved.\nWe will contact you within 48 hours for the next steps.\n\nRegards,\nPakBoxes Procurement`);
+    setConfirm(b);
+  }
 
   const load = () => api.get<Detail>(`/tenders/${id}`).then(r => { setD(r.data); setErr(null); }).catch(e => setErr(e.message));
   useEffect(() => {
@@ -65,9 +77,11 @@ export default function TenderDetail() {
     if (!confirm) return;
     setBusy('approve'); setErr(null);
     try {
-      await api.post(`/tenders/${id}/approve`, { vendorId: confirm.vendorId, note: note.trim() || undefined });
-      setMsg(`${confirm.vendorName} is approved. The tender is complete.`);
-      setConfirm(null); setNote('');
+      const r = await api.post<{ email: { to: string } }>(`/tenders/${id}/approve`, {
+        vendorId: confirm.vendorId, emailSubject: mailSubject.trim(), emailBody: mailBody.trim(),
+      });
+      setMsg(`${confirm.vendorName} is approved. Email sent to ${r.data.email.to}.`);
+      setConfirm(null);
       await load();
     } catch (e: any) { setErr(e.message); } finally { setBusy(null); }
   }
@@ -95,11 +109,10 @@ export default function TenderDetail() {
       {d && t && (
         <>
           {/* Where the tender stands, in one line. */}
-          {t.approvedVendor ? (
+          {(t.approvals?.length ?? 0) > 0 ? (
             <div className="alert success" data-td-approved="">
-              <Icon name="trophy" size={16} /> <b>Approved: {t.approvedVendor}</b>
-              {t.approvedAt && <> on {fmtDate(t.approvedAt)}</>}
-              {t.approvalNote && <div className="text-sm" style={{ marginTop: 4 }}>Note: {t.approvalNote}</div>}
+              <Icon name="trophy" size={16} /> <b>Approved: {t.approvals.map(a => a.vendorName).join(', ')}</b>
+              {canApprove && bidders.some(b => !b.approved) && <span className="text-sm"> · you can approve another bidder below</span>}
             </div>
           ) : t.accepting ? (
             <div className="alert info" data-td-stage="open">
@@ -179,7 +192,7 @@ export default function TenderDetail() {
                   </tr></thead>
                   <tbody>
                     {(t.sealed ? bidders : sorted).map(b => {
-                      const won = t.approvedVendorId === b.vendorId;
+                      const won = b.approved;
                       return (
                         <tr key={b.vendorId} className={won || b.vendorId === lowestId ? 'best' : ''} data-td-bidder={b.vendorName}>
                           <td>
@@ -202,10 +215,9 @@ export default function TenderDetail() {
                               ))}
                           </td>
                           <td style={{ textAlign: 'right' }}>
-                            {won && <StatusBadge cls="won">Approved</StatusBadge>}
-                            {t.approvedVendorId && !won && <span className="text-sm text-mute">Not selected</span>}
-                            {canApprove && (
-                              <button className="btn sm primary" onClick={() => { setErr(null); setConfirm(b); }} data-td-approve={b.vendorName}>
+                            {won && <span data-td-approved-row={b.vendorName}><StatusBadge cls="won">Approved</StatusBadge></span>}
+                            {canApprove && !won && (
+                              <button className="btn sm primary" onClick={() => openApprove(b)} data-td-approve={b.vendorName}>
                                 Approve
                               </button>
                             )}
@@ -225,19 +237,26 @@ export default function TenderDetail() {
         <div role="dialog" aria-modal="true" data-td-confirm=""
              style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60 }}
              onClick={e => { if (e.target === e.currentTarget && busy !== 'approve') setConfirm(null); }}>
-          <div className="card" style={{ width: 480, maxWidth: '94vw' }}>
-            <div className="card-h"><h3>Approve {confirm.vendorName}?</h3></div>
+          <div className="card" style={{ width: 560, maxWidth: '94vw' }}>
+            <div className="card-h"><h3>Approve {confirm.vendorName}</h3><span className="meta">{money(confirm.total, confirm.currency)}</span></div>
             <div className="card-b">
-              <p style={{ marginBottom: 10 }}>
-                Bid: <b>{money(confirm.total, confirm.currency)}</b>. This closes the tender. The other bidders are marked not selected. It cannot be undone.
-              </p>
+              {err && <div className="alert danger">{err}</div>}
               <label className="field">
-                <span className="lbl">Note (optional)</span>
-                <input type="text" value={note} maxLength={1000} onChange={e => setNote(e.target.value)} placeholder="e.g. Lowest price, meets the specification" />
+                <span className="lbl">To</span>
+                <input type="text" value={confirm.email ?? 'No email on file'} readOnly data-td-mail-to="" />
+              </label>
+              <label className="field">
+                <span className="lbl">Subject</span>
+                <input type="text" value={mailSubject} maxLength={200} onChange={e => setMailSubject(e.target.value)} data-td-mail-subject="" />
+              </label>
+              <label className="field">
+                <span className="lbl">Message</span>
+                <textarea rows={9} value={mailBody} maxLength={2000} onChange={e => setMailBody(e.target.value)} data-td-mail-body="" />
               </label>
               <div className="btn-row">
-                <button className="btn primary" onClick={approve} disabled={busy === 'approve'} data-td-confirm-yes="">
-                  {busy === 'approve' ? 'Approving…' : 'Approve'}
+                <button className="btn primary" onClick={approve}
+                        disabled={busy === 'approve' || !confirm.email || !mailSubject.trim() || !mailBody.trim()} data-td-confirm-yes="">
+                  {busy === 'approve' ? 'Sending…' : 'Send email & approve'}
                 </button>
                 <button className="btn" onClick={() => setConfirm(null)} disabled={busy === 'approve'}>Cancel</button>
               </div>

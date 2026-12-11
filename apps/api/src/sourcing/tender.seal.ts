@@ -56,6 +56,7 @@ const IDENTITY_KEYS = new Set<string>([
   'submitted_at', 'submittedAt', 'received_at', 'receivedAt',
   'joined_at', 'joinedAt', 'invited_at', 'invitedAt', 'issued_at', 'issuedAt',
   'declined_reason', 'pending_approval', 'on_approved_roster', 'is_new_vendor',
+  'email', 'contact_email', 'to_email',
 ]);
 
 /**

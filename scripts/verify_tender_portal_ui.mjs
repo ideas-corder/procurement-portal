@@ -162,10 +162,17 @@ check(bt.includes('287,000') && bt.includes('12 days') && bt.includes('14 months
 await pp.screenshot({ path: `${SHOTS}/d7-closed.png`, fullPage: true });
 await pp.click(`[data-td-approve="${VENDOR}"]`);
 await pp.waitForSelector('[data-td-confirm]');
+// The popup carries a short pre-written email to the bidder (2026-12-11).
+const mailTo = await pp.inputValue('[data-td-mail-to]');
+const mailBody = await pp.inputValue('[data-td-mail-body]');
+check(/@/.test(mailTo) && /approved/i.test(await pp.inputValue('[data-td-mail-subject]')) && /48 hours/.test(mailBody) && mailBody.includes(VENDOR),
+  'approve popup: pre-written email to the bidder', `${mailTo} | ${mailBody.slice(0, 80)}`);
+await pp.screenshot({ path: `${SHOTS}/d7b-approve-email.png` });
 await pp.click('[data-td-confirm-yes]');
 await pp.waitForSelector('[data-td-approved]', { timeout: 30000 });
-check((await pp.textContent('[data-td-approved]')).includes(VENDOR), 'tender shows the approved supplier');
-check(await pp.locator('[data-td-approve]').count() === 0, 'Approve buttons are gone');
+check(await pp.locator('[data-td-confirm]').count() === 0 && /Email sent to/.test(await pp.textContent('[data-td-msg]')), 'popup closes with "approved. Email sent to …"');
+check((await pp.textContent('[data-td-approved]')).includes(VENDOR) && await pp.locator(`[data-td-approved-row="${VENDOR}"]`).count() === 1, 'tender and the bid row show Approved');
+check(await pp.locator('[data-td-approve]').count() === 0, 'no Approve button left (the only bidder is approved)');
 await pp.screenshot({ path: `${SHOTS}/d8-approved.png`, fullPage: true });
 await pp.goto(`${WEB}/tenders?view=approved`, { waitUntil: 'networkidle' });
 await pp.waitForSelector('[data-tm-list="approved"]', { timeout: 30000 });

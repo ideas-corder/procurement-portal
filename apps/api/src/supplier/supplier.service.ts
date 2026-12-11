@@ -621,9 +621,12 @@ export class SupplierService {
                 rf.state AS rfq_state, rf.deadline_at, rf.currency,
                 (rf.deadline_at <= now()) AS past_deadline,
                 q.version AS my_version, q.total_amount AS my_total,
-                -- Direct tenders are decided by procurement's approval on the tender.
+                -- Direct tenders are decided by procurement's approval on the tender;
+                -- more than one supplier may be approved (proc.rfq_approvals, 083).
                 (dec.id IS NOT NULL OR rf.awarded_vendor_id IS NOT NULL) AS decided,
-                (rf.awarded_vendor_id = $1::uuid) OR (dec.id IS NOT NULL AND (
+                (rf.awarded_vendor_id = $1::uuid)
+                OR EXISTS (SELECT 1 FROM proc.rfq_approvals ra WHERE ra.rfq_id = rf.id AND ra.vendor_id = $1::uuid)
+                OR (dec.id IS NOT NULL AND (
                    EXISTS (SELECT 1 FROM proc.cs_line_awards a
                             WHERE a.cs_id = dec.id AND a.vendor_id = $1::uuid
                               AND a.superseded_at IS NULL)

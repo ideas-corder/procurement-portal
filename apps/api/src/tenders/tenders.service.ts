@@ -71,6 +71,7 @@ const json = (v: any) => {
   try { return JSON.parse(v); } catch { return []; }
 };
 const num = (v: any) => (v === null || v === undefined || v === '' ? null : Number(v));
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 
 /** One tender, shaped once for every screen. */
 function shapeTender(r: any) {
@@ -131,7 +132,10 @@ export class TendersService {
                     WHERE q.rfq_id = t.id AND q.state IN ('Submitted','Awarded','Rejected')) END AS lowest_bid,
                 (SELECT v.legal_name FROM proc.quotations q JOIN core.vendors v ON v.id = q.vendor_id
                   WHERE q.rfq_id = t.id AND q.state = 'Awarded' LIMIT 1) AS awarded_to,
-                t.approved_vendor AS direct_award_to,
+                -- Every approved bidder (migration 083), oldest first.
+                (SELECT string_agg(v.legal_name, ', ' ORDER BY a.approved_at)
+                   FROM proc.rfq_approvals a JOIN core.vendors v ON v.id = a.vendor_id
+                  WHERE a.rfq_id = t.id) AS direct_award_to,
                 (SELECT v.legal_name FROM proc.comparative_statements cs
                    JOIN proc.cs_line_awards a ON a.cs_id = cs.id AND a.superseded_at IS NULL
                    JOIN core.vendors v ON v.id = a.vendor_id
@@ -171,6 +175,9 @@ export class TendersService {
 
     const bids = await this.db.query<any>(
       `SELECT v.id AS vendor_id, v.vendor_code, v.legal_name, i.invited_at AS joined_at,
+              COALESCE(NULLIF(v.contact_email::text, ''),
+                       (SELECT u.email::text FROM core.users u WHERE u.vendor_id = v.id AND u.active ORDER BY u.created_at LIMIT 1)) AS email,
+              ap.approved_at, ap.note AS approval_note,
               q.id AS quotation_id, q.version, q.state, q.total_amount, q.currency,
               q.lead_time_days, q.warranty_months, q.payment_terms, q.notes, q.submitted_at,
               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name))
@@ -184,6 +191,7 @@ export class TendersService {
             WHERE qq.rfq_id = i.rfq_id AND qq.vendor_id = i.vendor_id
               AND qq.state IN ('Submitted','Awarded','Rejected')
             ORDER BY qq.version DESC LIMIT 1) q ON true
+         LEFT JOIN proc.rfq_approvals ap ON ap.rfq_id = i.rfq_id AND ap.vendor_id = i.vendor_id
         WHERE i.rfq_id = $1::uuid
         ORDER BY q.submitted_at NULLS LAST, v.legal_name`,
       [rfqId], ctx,
@@ -203,7 +211,15 @@ export class TendersService {
       paymentTerms: b.payment_terms ?? null,
       notes: b.notes ?? null,
       attachments: json(b.attachments),
+      // Approval (migration 083): more than one bidder may be approved.
+      approved: Boolean(b.approved_at),
+      approvedAt: b.approved_at ?? null,
+      approvalNote: b.approval_note ?? null,
+      email: b.email ?? null,
     }));
+    const approvals = shaped.filter((b: any) => b.approved)
+      .sort((a: any, b: any) => String(a.approvedAt).localeCompare(String(b.approvedAt)))
+      .map((b: any) => ({ vendorId: b.vendorId, vendorName: b.vendorName, approvedAt: b.approvedAt, note: b.approvalNote }));
     const cs = row.pr_id ? await this.db.query<any>(
       `SELECT id, cs_number, state FROM proc.comparative_statements WHERE pr_id = $1::uuid ORDER BY cs_round DESC LIMIT 1`,
       [row.pr_id], ctx,
@@ -223,7 +239,11 @@ export class TendersService {
         approvedVendor: row.approved_vendor ?? null,
         approvedAt: row.awarded_at ?? null,
         approvalNote: row.award_note ?? null,
-        canApprove: !row.pr_id && !row.awarded_vendor_id && !sealed && row.state !== 'Cancelled',
+        // Every approved bidder, oldest first (the first one is also approvedVendor).
+        approvals,
+        // Approving stays possible after the first approval: another bidder may be approved too.
+        canApprove: !row.pr_id && !sealed && row.state !== 'Cancelled'
+          && new Date(row.deadline_at).getTime() <= Date.now(),
       },
       // Sealed until the deadline: who has bid is visible, prices are not.
       bids: sealed ? maskBids(shaped, rfqId) : shaped,
@@ -324,6 +344,18 @@ export class TendersService {
   }
 
   // ── procurement: POST /tenders/:rfqId/approve — pick the winner ───────────
+  /**
+   * Approve ONE bidder and tell them by email (user request 2026-12-11).
+   *
+   * - Only after the deadline, only a supplier with a live bid, each supplier
+   *   at most once – but procurement may approve MORE than one supplier on the
+   *   same tender (proc.rfq_approvals, migration 083). Other bids are no longer
+   *   rejected when one is approved, so they stay approvable.
+   * - The email (subject + body, pre-written in the popup and editable) is
+   *   recorded in core.email_outbox as SENT: there is no SMTP yet, so sending is
+   *   marked done by hand, as the user asked. When SMTP exists this becomes
+   *   'pending' and the sender delivers it.
+   */
   async approve(rfqId: string, user: { id: string; role: string; costCenterIds: string[] }, body: any) {
     if (!roleAllowed(user.role, 'procurement')) {
       throw new ForbiddenException('Only Procurement can approve a supplier.');
@@ -331,48 +363,78 @@ export class TendersService {
     const vendorId = String(body?.vendorId ?? '');
     if (!/^[0-9a-f-]{36}$/i.test(vendorId)) throw new BadRequestException('Choose the supplier to approve.');
     const note = String(body?.note ?? '').trim().slice(0, 1000) || null;
+    const subject = String(body?.emailSubject ?? '').trim();
+    const text = String(body?.emailBody ?? '').trim();
+    if (!subject || subject.length > 200) throw new BadRequestException('The email needs a subject (up to 200 characters).');
+    if (!text || text.length > 2000) throw new BadRequestException('The email needs a message (up to 2000 characters).');
     const ctx = { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true };
 
     const t = await this.db.query<any>(
-      `SELECT id, rfq_number, state, pr_id, awarded_vendor_id, (deadline_at <= now()) AS past_deadline
+      `SELECT id, rfq_number, state, pr_id, (deadline_at <= now()) AS past_deadline
          FROM proc.rfq WHERE id = $1::uuid AND sourcing_mode = 'open_tender'`,
       [rfqId], ctx,
     );
     const row = t.rows[0];
     if (!row) throw new NotFoundException('tender not found');
     if (row.pr_id) throw new ConflictException('This tender came from a purchase requisition; it is decided through the comparative statement.');
-    if (row.awarded_vendor_id || row.state === 'Awarded') throw new ConflictException(`${row.rfq_number} already has an approved supplier.`);
     if (row.state === 'Cancelled') throw new ConflictException(`${row.rfq_number} was cancelled.`);
     if (row.past_deadline !== true) throw new ConflictException('Bids are sealed until the deadline. You can approve a supplier after it passes.');
 
     const bid = await this.db.query<any>(
-      `SELECT q.id, v.legal_name FROM proc.quotations q JOIN core.vendors v ON v.id = q.vendor_id
-        WHERE q.rfq_id = $1::uuid AND q.vendor_id = $2::uuid AND q.state = 'Submitted'
+      `SELECT q.id, v.legal_name,
+              COALESCE(NULLIF(v.contact_email::text, ''),
+                       (SELECT u.email::text FROM core.users u WHERE u.vendor_id = v.id AND u.active ORDER BY u.created_at LIMIT 1)) AS email,
+              EXISTS (SELECT 1 FROM proc.rfq_approvals a WHERE a.rfq_id = $1::uuid AND a.vendor_id = $2::uuid) AS approved
+         FROM proc.quotations q JOIN core.vendors v ON v.id = q.vendor_id
+        WHERE q.rfq_id = $1::uuid AND q.vendor_id = $2::uuid AND q.state IN ('Submitted', 'Awarded')
         ORDER BY q.version DESC LIMIT 1`,
       [rfqId, vendorId], ctx,
     );
-    if (!bid.rows[0]) throw new BadRequestException('That supplier has no bid on this tender.');
+    const b = bid.rows[0];
+    if (!b) throw new BadRequestException('That supplier has no bid on this tender.');
+    if (b.approved === true || b.approved === 't') throw new ConflictException(`${b.legal_name} is already approved on ${row.rfq_number}.`);
+    if (!b.email) throw new BadRequestException(`${b.legal_name} has no email address on file, so the approval email cannot be sent.`);
 
     return this.db.withTransaction(ctx, async (run) => {
-      const upd = await run<any>(
-        `UPDATE proc.rfq SET state = 'Awarded', awarded_vendor_id = $2::uuid, awarded_at = now(),
-                awarded_by_user_id = $3::uuid, award_note = $4
-          WHERE id = $1::uuid AND awarded_vendor_id IS NULL
-          RETURNING awarded_at`,
+      // The row is the approval; the unique key refuses a second click.
+      const ap = await run<any>(
+        `INSERT INTO proc.rfq_approvals (rfq_id, vendor_id, quotation_id, approved_by_user_id, note)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5)
+         ON CONFLICT (rfq_id, vendor_id) DO NOTHING
+         RETURNING id, approved_at`,
+        [rfqId, vendorId, b.id, user.id, note],
+      );
+      if (ap.rows.length === 0) throw new ConflictException(`${b.legal_name} is already approved on ${row.rfq_number}.`);
+      await run(`UPDATE proc.quotations SET state = 'Awarded' WHERE id = $1::uuid AND state = 'Submitted' RETURNING id`, [b.id]);
+      // The tender is Awarded from its first approval; awarded_vendor_id keeps that first one.
+      await run(
+        `UPDATE proc.rfq SET state = 'Awarded',
+                awarded_vendor_id = COALESCE(awarded_vendor_id, $2::uuid), awarded_at = COALESCE(awarded_at, now()),
+                awarded_by_user_id = COALESCE(awarded_by_user_id, $3::uuid), award_note = COALESCE(award_note, $4)
+          WHERE id = $1::uuid RETURNING id`,
         [rfqId, vendorId, user.id, note],
       );
-      if (upd.rows.length === 0) throw new ConflictException(`${row.rfq_number} already has an approved supplier.`);
-      await run(
-        `UPDATE proc.quotations SET state = CASE WHEN id = $2::uuid THEN 'Awarded' ELSE 'Rejected' END
-          WHERE rfq_id = $1::uuid AND state = 'Submitted' RETURNING id`,
-        [rfqId, bid.rows[0].id],
+      const html = text.split(/\n{2,}/).map(p => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('');
+      const ob = await run<any>(
+        `INSERT INTO core.email_outbox
+           (to_vendor_id, to_email, subject, body_text, body_html, template, payload, state, sent_at, rfq_id, created_by_user_id)
+         VALUES ($1::uuid, $2, $3, $4, $5, 'tender_approved', $6::jsonb, 'sent', now(), $7::uuid, $8::uuid)
+         RETURNING id`,
+        [vendorId, b.email, subject, text, html,
+         JSON.stringify({ rfq_number: row.rfq_number, approval_id: ap.rows[0].id, delivery: 'marked sent manually (no SMTP yet)' }),
+         rfqId, user.id],
       );
+      await run(`UPDATE proc.rfq_approvals SET email_outbox_id = $2 WHERE id = $1::uuid RETURNING id`, [ap.rows[0].id, ob.rows[0].id]);
       await run(
         `INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
          VALUES ($1::uuid, 'proc.rfq', $2::uuid, 'approve', NULL, $3::jsonb, $4)`,
-        [user.id, rfqId, JSON.stringify({ rfq_number: row.rfq_number, vendor_id: vendorId, vendor: bid.rows[0].legal_name }), note],
+        [user.id, rfqId, JSON.stringify({ rfq_number: row.rfq_number, vendor_id: vendorId, vendor: b.legal_name, email_to: b.email }), note],
       );
-      return { id: rfqId, rfqNumber: row.rfq_number, state: 'Awarded', approvedVendor: bid.rows[0].legal_name, approvedAt: upd.rows[0].awarded_at };
+      return {
+        id: rfqId, rfqNumber: row.rfq_number, state: 'Awarded',
+        approvedVendor: b.legal_name, approvedAt: ap.rows[0].approved_at,
+        email: { to: b.email, subject, status: 'sent' },
+      };
     });
   }
 

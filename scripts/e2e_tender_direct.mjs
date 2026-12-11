@@ -81,7 +81,8 @@ check(d.data.bids.length === 2 && d.data.bids.every(b => b.total === null), 'bot
 const sealedText = JSON.stringify(d.data.bids);
 check(![A.name, B.name, A.vendorId, B.vendorId].some(x => sealedText.includes(x)) && d.data.bids.every(b => /^Bidder [0-9A-F]{4}$/.test(b.vendorName) && b.vendorCode === null && b.submittedAt === null),
   'bidder names, codes, ids and times hidden while sealed', d.data.bids);
-check((await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: A.vendorId } })).status === 409, 'approve before the deadline is refused');
+const MAIL = { emailSubject: 'Your bid is approved', emailBody: 'Your bid has been approved. We will contact you within 48 hours.' };
+check((await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: A.vendorId, ...MAIL } })).status === 409, 'approve before the deadline is refused');
 
 sql(`UPDATE proc.rfq SET created_at=now()-interval '4 days', issued_at=now()-interval '4 days', initial_deadline_at=now()-interval '1 minute', deadline_at=now()-interval '1 minute' WHERE id='${id}'`);
 
@@ -89,21 +90,27 @@ console.log('\n== after the deadline ==');
 d = await api(`/tenders/${id}`, { token: procurement });
 check(d.data.tender.canApprove === true && d.data.bids.some(b => b.total === 480000), 'prices visible, approve allowed', d.data);
 check([A.name, B.name].every(n => d.data.bids.some(b => b.vendorName === n)), 'bidder names visible after the deadline', d.data.bids);
-check((await api(`/tenders/${id}/approve`, { method: 'POST', token: requester, body: { vendorId: B.vendorId } })).status === 403, 'a requester cannot approve');
-const ap = await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: B.vendorId, note: 'lowest price' } });
-check(ap.status === 201 && ap.data.approvedVendor === B.name, 'procurement approves Bravo', ap.data);
-check((await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: A.vendorId } })).status === 409, 'a second approval is refused');
+check((await api(`/tenders/${id}/approve`, { method: 'POST', token: requester, body: { vendorId: B.vendorId, ...MAIL } })).status === 403, 'a requester cannot approve');
+check((await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: B.vendorId } })).status === 400, 'approve without the email is refused');
+const ap = await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: B.vendorId, ...MAIL } });
+check(ap.status === 201 && ap.data.approvedVendor === B.name && ap.data.email?.status === 'sent', 'procurement approves Bravo, email recorded as sent', ap.data);
+check(sql(`SELECT state || '|' || template || '|' || (sent_at IS NOT NULL) FROM core.email_outbox WHERE rfq_id='${id}' AND template='tender_approved' ORDER BY id DESC LIMIT 1`) === 'sent|tender_approved|true', 'approval email in the outbox as sent (manual, no SMTP)');
+check((await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: B.vendorId, ...MAIL } })).status === 409, 'the same supplier cannot be approved twice');
 check(sql(`SELECT state FROM proc.rfq WHERE id='${id}'`) === 'Awarded', 'tender is Awarded');
-check(sql(`SELECT string_agg(v.legal_name || '=' || q.state, ',' ORDER BY v.legal_name) FROM proc.quotations q JOIN core.vendors v ON v.id=q.vendor_id WHERE q.rfq_id='${id}'`) === `${A.name}=Rejected,${B.name}=Awarded`, 'Bravo Awarded, Alpha Rejected');
+check(sql(`SELECT string_agg(v.legal_name || '=' || q.state, ',' ORDER BY v.legal_name) FROM proc.quotations q JOIN core.vendors v ON v.id=q.vendor_id WHERE q.rfq_id='${id}'`) === `${A.name}=Submitted,${B.name}=Awarded`, 'Bravo Awarded, Alpha still open for approval');
 d = await api(`/tenders/${id}`, { token: procurement });
-check(d.data.tender.status === 'Awarded' && d.data.tender.approvedVendor === B.name && d.data.tender.canApprove === false, 'detail shows the approved supplier');
+check(d.data.tender.status === 'Awarded' && d.data.tender.approvals?.length === 1 && d.data.tender.canApprove === true, 'detail: one approval, approving another still allowed');
+const ap2 = await api(`/tenders/${id}/approve`, { method: 'POST', token: procurement, body: { vendorId: A.vendorId, ...MAIL } });
+check(ap2.status === 201, 'procurement approves Alpha too (more than one approval)', ap2.data);
+d = await api(`/tenders/${id}`, { token: procurement });
+check(d.data.tender.approvals?.map(a => a.vendorName).join() === `${B.name},${A.name}` && d.data.bids.every(b => b.approved), 'both bidders approved, in order');
 const ov = await api('/tenders/overview', { token: procurement });
-check(ov.data.tenders.find(t => t.id === id)?.awardedTo === B.name, 'overview shows the approved supplier');
+check(ov.data.tenders.find(t => t.id === id)?.awardedTo === `${B.name}, ${A.name}`, 'overview lists both approved suppliers');
 
 const myA = (await api('/supplier/tenders', { token: A.token })).data.myBids.find(b => b.rfqId === id);
 const myB = (await api('/supplier/tenders', { token: B.token })).data.myBids.find(b => b.rfqId === id);
-check(myB?.status === 'Won' && myA?.status === 'Not selected', 'suppliers see Won / Not selected', { myA, myB });
-check(Number(sql(`SELECT count(*) FROM audit.audit_log WHERE entity_id='${id}' AND action IN ('create','approve')`)) === 2, 'both steps are in the audit log');
+check(myB?.status === 'Won' && myA?.status === 'Won', 'both suppliers see Won', { myA, myB });
+check(Number(sql(`SELECT count(*) FROM audit.audit_log WHERE entity_id='${id}' AND action IN ('create','approve')`)) === 3, 'create + two approvals in the audit log');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
