@@ -206,6 +206,7 @@ export function TenderCard({ t, onOpen, badge, footerRight, children, testId }: 
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="tp-card-title">{t.title}</div>
           <div className="tp-card-ref">{t.rfqNumber}{t.categoryNames.length ? ` · ${t.categoryNames.join(', ')}` : ''}</div>
+          <AuctionChip t={t} />
         </div>
         {badge ?? <StatusBadge cls={st.key}>{st.label}</StatusBadge>}
       </div>
@@ -225,6 +226,17 @@ export function TenderCard({ t, onOpen, badge, footerRight, children, testId }: 
         {footerRight}
       </div>
     </button>
+  );
+}
+
+/** "Live auction · extended 1/3" next to a tender's title; nothing for a sealed tender. */
+export function AuctionChip({ t }: { t: Pick<Tender, 'biddingMode' | 'auction'> }) {
+  if (t.biddingMode !== 'auction') return null;
+  const a = t.auction;
+  return (
+    <span className="tp-auction-chip" data-auction-chip="">
+      Live auction{a && a.extensionsUsed > 0 ? ` · extended ${a.extensionsUsed}/${a.maxExtensions}` : ''}
+    </span>
   );
 }
 
@@ -463,7 +475,7 @@ export function TenderTable<T>({ rows, tenderOf, onOpen, status, extra = [], tes
                     onKeyDown={e => { if (e.key === 'Enter') onOpen(r); }}
                     style={{ cursor: 'pointer' }} data-tender-row={t.rfqNumber}>
                   <td className="mono text-sm" style={{ whiteSpace: 'nowrap' }}>{t.rfqNumber}</td>
-                  <td><b>{t.title}</b></td>
+                  <td><b>{t.title}</b> <AuctionChip t={t} /></td>
                   <td className="text-sm">{t.categoryNames.join(', ') || '—'}</td>
                   <td>{status ? status(r) : <StatusBadge cls={st.key}>{st.label}</StatusBadge>}</td>
                   <td className="text-sm" style={{ whiteSpace: 'nowrap' }}>

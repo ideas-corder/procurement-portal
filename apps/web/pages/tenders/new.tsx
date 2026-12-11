@@ -31,6 +31,12 @@ export default function NewTender() {
   const [budgetMax, setBudgetMax] = useState('');
   const [deposit, setDeposit] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  // Live auction with auto-extend (2026-12-11). Sealed is the default.
+  const [mode, setMode] = useState<'sealed' | 'auction'>('sealed');
+  const [windowMin, setWindowMin] = useState('10');
+  const [extendMin, setExtendMin] = useState('10');
+  const [maxExt, setMaxExt] = useState('3');
+  const [minDrop, setMinDrop] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -50,7 +56,13 @@ export default function NewTender() {
   const n = (v: string) => (v.trim() === '' ? undefined : Number(v));
   const budgetBad = n(budgetMin) !== undefined && n(budgetMax) !== undefined && (n(budgetMin) as number) > (n(budgetMax) as number);
   const itemsOk = items.every(i => i.description.trim() && Number(i.quantity) > 0);
-  const canPublish = title.trim().length >= 3 && category && itemsOk && !tooSoon && !budgetBad && !busy;
+  const whole = (v: string, lo: number, hi: number) => Number.isInteger(Number(v)) && v.trim() !== '' && Number(v) >= lo && Number(v) <= hi;
+  const auctionErr = mode !== 'auction' ? null
+    : !whole(windowMin, 1, 1440) ? 'The trigger window must be 1–1440 minutes.'
+    : !whole(extendMin, 1, 1440) ? 'The extension must be 1–1440 minutes.'
+    : !whole(maxExt, 0, 50) ? 'Maximum extensions must be 0–50.'
+    : minDrop.trim() !== '' && !(Number(minDrop) >= 0 && Number(minDrop) <= 50) ? 'The minimum drop must be 0–50 %.' : null;
+  const canPublish = title.trim().length >= 3 && category && itemsOk && !tooSoon && !budgetBad && !auctionErr && !busy;
 
   const setItem = (i: number, patch: Partial<Item>) => setItems(items.map((x, k) => (k === i ? { ...x, ...patch } : x)));
 
@@ -64,6 +76,11 @@ export default function NewTender() {
         deadlineAt: new Date(deadline).toISOString(),
         items: items.map(i => ({ description: i.description.trim(), quantity: Number(i.quantity), uom: i.uom.trim() || 'EA', category })),
         budgetMin: n(budgetMin), budgetMax: n(budgetMax), securityDeposit: n(deposit),
+        biddingMode: mode,
+        ...(mode === 'auction' ? { auction: {
+          windowMinutes: Number(windowMin), extendByMinutes: Number(extendMin), maxExtensions: Number(maxExt),
+          ...(minDrop.trim() !== '' ? { minDecrementPct: Number(minDrop) } : {}),
+        } } : {}),
       });
       const id = r.data.id;
       for (const f of files) {
@@ -134,6 +151,54 @@ export default function NewTender() {
                    onChange={e => setDeadline(e.target.value)} data-nt-deadline="" />
             {tooSoon && <span className="text-sm" style={{ color: 'var(--danger)' }}>Must be at least {MIN_HOURS} hours from now.</span>}
           </label>
+
+          <div className="lbl" style={{ fontWeight: 700, marginBottom: 6 }}>Bidding type</div>
+          <div className="nt-modes" data-nt-mode="">
+            <button type="button" className={`nt-mode${mode === 'sealed' ? ' on' : ''}`} onClick={() => setMode('sealed')} data-nt-mode-sealed="">
+              <b>Sealed bid</b>
+              <span>One final bid per supplier. Nobody sees prices or names until the deadline.</span>
+            </button>
+            <button type="button" className={`nt-mode${mode === 'auction' ? ' on' : ''}`} onClick={() => setMode('auction')} data-nt-mode-auction="">
+              <b>Live auction</b>
+              <span>Suppliers lower their bids until the deadline and see the lowest price (never names). Late bids add time.</span>
+            </button>
+          </div>
+          {mode === 'auction' && (
+            <div className="nt-auction" data-nt-auction="">
+              <div className="field-row">
+                <label className="field">
+                  <span className="lbl">A bid in the last … minutes</span>
+                  <input type="number" min={1} max={1440} value={windowMin} onChange={e => setWindowMin(e.target.value)} data-nt-window="" />
+                </label>
+                <label className="field">
+                  <span className="lbl">adds … minutes</span>
+                  <select value={['5', '10', '15', '30', '60'].includes(extendMin) ? extendMin : 'custom'}
+                          onChange={e => setExtendMin(e.target.value === 'custom' ? '20' : e.target.value)} data-nt-extend="">
+                    {['5', '10', '15', '30', '60'].map(v => <option key={v} value={v}>{v} minutes</option>)}
+                    <option value="custom">Custom…</option>
+                  </select>
+                  {!['5', '10', '15', '30', '60'].includes(extendMin) && (
+                    <input type="number" min={1} max={1440} value={extendMin} onChange={e => setExtendMin(e.target.value)} style={{ marginTop: 6 }} />
+                  )}
+                </label>
+                <label className="field">
+                  <span className="lbl">at most … times</span>
+                  <input type="number" min={0} max={50} value={maxExt} onChange={e => setMaxExt(e.target.value)} data-nt-max="" />
+                </label>
+                <label className="field">
+                  <span className="lbl">Minimum drop per bid (optional)</span>
+                  <input type="number" min={0} max={50} step="0.1" value={minDrop} onChange={e => setMinDrop(e.target.value)} placeholder="%" data-nt-drop="" />
+                </label>
+              </div>
+              {auctionErr
+                ? <div className="text-sm" style={{ color: 'var(--danger)' }}>{auctionErr}</div>
+                : <div className="text-sm text-mute" data-nt-auction-example="">
+                    Example: deadline {deadline ? new Date(deadline).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '—'}.
+                    A bid in the last {windowMin} min moves it {extendMin} min later, up to {maxExt} time{Number(maxExt) === 1 ? '' : 's'}
+                    {Number(maxExt) > 0 && deadline ? ` (latest possible close: ${new Date(new Date(deadline).getTime() + Number(extendMin) * Number(maxExt) * 60000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })})` : ''}.
+                  </div>}
+            </div>
+          )}
 
           <div className="field-row">
             <label className="field">

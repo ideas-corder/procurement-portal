@@ -10,6 +10,7 @@ import Shell from '../../components/Shell';
 import { api, uploadFile, downloadFile } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { TenderInfo } from '../../components/tenders/TenderInfo';
+import { AuctionLivePanel, useLive } from '../../components/tenders/AuctionLive';
 import { type Tender, Icon, StatusBadge, fmtDate, money, timeLeft } from '../../components/tenders/kit';
 
 type Bid = {
@@ -71,6 +72,11 @@ export default function TenderDetail() {
     } catch (e: any) { setErr(e.message); } finally { setBusy(null); }
   }
 
+  // Live auction: the procurement live view (lowest bid, bidders, extensions),
+  // reloading the page when the deadline moves or the auction closes.
+  const isAuction = d?.tender.biddingMode === 'auction';
+  const { live, offset } = useLive(isAuction && id ? `/tenders/${id}/live` : null, () => { load(); });
+
   if (!ready || !session) return null;
   const t = d?.tender;
   const isProcurement = session.user.role === 'procurement';
@@ -97,7 +103,9 @@ export default function TenderDetail() {
             </div>
           ) : t.accepting ? (
             <div className="alert info" data-td-stage="open">
-              Live and open for bids. Bidding closes {fmtDate(t.deadlineAt)} ({timeLeft(t.deadlineAt)}). Bidder names and prices stay sealed until then.
+              {isAuction
+                ? <>Live auction in progress. Suppliers lower their bids until {fmtDate(t.deadlineAt)}; late bids add time. Bidder names stay hidden until it closes.</>
+                : <>Live and open for bids. Bidding closes {fmtDate(t.deadlineAt)} ({timeLeft(t.deadlineAt)}). Bidder names and prices stay sealed until then.</>}
             </div>
           ) : t.direct ? (
             <div className="alert warning" data-td-stage="closed">
@@ -121,6 +129,25 @@ export default function TenderDetail() {
             </TenderInfo>
 
             <div className="tp-sticky">
+              {isAuction && live && (
+                <div style={{ marginBottom: 12 }}>
+                  <AuctionLivePanel live={live} offset={offset} />
+                  {live.extensions && live.extensions.length > 0 && (
+                    <div className="card" style={{ marginTop: 10 }} data-td-extensions="">
+                      <div className="card-b">
+                        <div className="text-sm" style={{ fontWeight: 700, marginBottom: 6 }}>Deadline extensions</div>
+                        {live.extensions.map(e => (
+                          <div key={e.n} className="text-sm" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '3px 0' }}>
+                            <span>#{e.n} · {fmtDate(e.at)}</span>
+                            <span className="text-mute">{fmtDate(e.from).split(', ').pop()} → <b>{fmtDate(e.to).split(', ').pop()}</b></span>
+                          </div>
+                        ))}
+                        {live.originalDeadlineAt && <div className="text-sm text-mute" style={{ marginTop: 6 }}>Original deadline {fmtDate(live.originalDeadlineAt)}</div>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="card">
                 <div className="card-b">
                   <div className="text-sm text-mute">{t.accepting ? 'Bidding closes in' : 'Bidding closed'}</div>
