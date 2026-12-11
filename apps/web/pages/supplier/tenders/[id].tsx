@@ -35,11 +35,15 @@ const longDate = (s: string) => parseYmd(s)?.toLocaleDateString(undefined, { day
 type MyBid = {
   version: number; total: number | null; submittedAt: string; state: string;
   leadTimeDays: number | null; warrantyMonths: number | null; paymentTerms: string | null; remarks: string | null;
-  lines: Array<{ lineNo: number; unitPrice: number | null }>;
+  lines: Array<{ lineNo: number; unitPrice: number | null; offeredQty?: number | null; declined?: boolean }>;
   documents: Array<{ id: string; name: string }>;
 };
 type Detail = { tender: Tender; invitationId: string | null; eligible: boolean; canBid: boolean; myBid: MyBid | null };
-type FormLine = { lineNo: number; description: string; qty: number; uom: string; unitPrice: number | null };
+// qty = what the tender asks for; offerQty = what this bidder offers (0 = skip the item).
+type FormLine = { lineNo: number; description: string; qty: number; uom: string; offerQty: number | null; unitPrice: number | null };
+const fmtNum = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 3 });
+// "1,250.50" / " 300 " from a pasted Excel cell -> 1250.5; blank -> null; junk -> NaN.
+const cellNum = (s: string) => { const v = s.replace(/[,\s]/g, ''); return v === '' ? null : Number(v); };
 
 const OUTCOME: Record<string, { cls: string; label: string; note: string }> = {
   // Short on purpose: the badge says it; a note only where there is a next step.
@@ -114,11 +118,60 @@ export default function SupplierTender() {
     if (id) load();
   }, [ready, session, id]);
 
+  // Partial quantity (50 of 100) only where the tender allows it; else the full quantity.
+  const partial = d?.tender.partialQty === true;
+  const effQty = (l: FormLine) => (partial ? l.offerQty : l.qty);
+  const rowErr = (l: FormLine): string | null => {
+    const q = effQty(l);
+    if (q === null || !Number.isFinite(q) || q < 0) return 'Enter a quantity';
+    if (q > l.qty) return `At most ${fmtNum(l.qty)}`;
+    if (q > 0 && (l.unitPrice === null || !Number.isFinite(l.unitPrice) || l.unitPrice < 0)) return 'Enter a price';
+    return null;
+  };
   const total = useMemo(() => {
     if (!lines) return null;
-    if (lines.some(l => l.unitPrice === null || !Number.isFinite(l.unitPrice))) return null;
-    return lines.reduce((s, l) => s + (l.unitPrice as number) * l.qty, 0);
-  }, [lines]);
+    if (lines.some(l => rowErr(l) !== null)) return null;
+    const bid = lines.filter(l => (effQty(l) as number) > 0);
+    if (bid.length === 0) return null;
+    return bid.reduce((s, l) => s + (l.unitPrice as number) * (effQty(l) as number), 0);
+  }, [lines, partial]);
+  const bidCount = lines ? lines.filter(l => (effQty(l) ?? 0) > 0).length : 0;
+
+  // Excel keys: Enter / arrows move up and down a column; paste fills down (and across).
+  const COLS = partial ? ['qty', 'price'] as const : ['price'] as const;
+  function focusCell(col: string, row: number) {
+    const el = document.querySelector<HTMLInputElement>(`[data-cell="${col}-${row}"]`);
+    if (el) { el.focus(); el.select(); }
+  }
+  function cellKey(e: React.KeyboardEvent<HTMLInputElement>, col: string, row: number) {
+    const down = (e.key === 'Enter' && !e.shiftKey) || e.key === 'ArrowDown';
+    const up = (e.key === 'Enter' && e.shiftKey) || e.key === 'ArrowUp';
+    if (!down && !up) return;
+    e.preventDefault();
+    focusCell(col, row + (down ? 1 : -1));
+  }
+  function setCell(row: number, col: string, v: number | null) {
+    setLines(ls => ls!.map((x, j) => j !== row ? x : col === 'qty' ? { ...x, offerQty: v } : { ...x, unitPrice: v }));
+  }
+  function cellPaste(e: React.ClipboardEvent<HTMLInputElement>, col: string, row: number) {
+    const text = e.clipboardData.getData('text');
+    if (!/[\t\n]/.test(text.trim())) return; // one value: normal paste
+    e.preventDefault();
+    const grid = text.replace(/\r/g, '').replace(/\n$/, '').split('\n').map(r => r.split('\t'));
+    const c0 = (COLS as readonly string[]).indexOf(col);
+    setLines(ls => ls!.map((x, j) => {
+      const r = grid[j - row];
+      if (!r) return x;
+      let y = { ...x };
+      r.forEach((cell, k) => {
+        const c = COLS[c0 + k];
+        if (!c) return;
+        const v = cellNum(cell);
+        y = c === 'qty' ? { ...y, offerQty: v } : { ...y, unitPrice: v };
+      });
+      return y;
+    }));
+  }
   const tooHigh = isAuction && myTotal !== null && total !== null
     && (ceiling !== null ? total > ceiling : total >= myTotal);
 
@@ -136,6 +189,7 @@ export default function SupplierTender() {
       const mine = new Map((d?.myBid?.lines ?? []).map(l => [l.lineNo, l.unitPrice]));
       setLines((f.data.lines ?? []).map((l: any) => ({
         lineNo: l.lineNo, description: l.description, qty: Number(l.qty ?? 0), uom: l.uom,
+        offerQty: Number(l.qty ?? 0),
         unitPrice: isAuction ? (mine.get(l.lineNo) ?? null) : null,
       })));
     } catch (e: any) {
@@ -163,7 +217,10 @@ export default function SupplierTender() {
     setBusy('submit'); setFormErr(null);
     try {
       await api.post(`/supplier/rfq/${inv}/quote`, {
-        lines: lines.map(l => ({ lineNo: l.lineNo, unitPrice: l.unitPrice })),
+        lines: lines.map(l => {
+          const q = effQty(l) as number;
+          return { lineNo: l.lineNo, unitPrice: q === 0 ? null : l.unitPrice, ...(partial ? { qty: q } : {}) };
+        }),
         totalAmount: total,
         leadTime: plural(leadDays as number, 'day'), warranty: plural(warrantyMo as number, 'month'),
         paymentTerms: plural(payDays as number, 'day'),
@@ -184,6 +241,7 @@ export default function SupplierTender() {
 
   if (!ready || !session) return null;
   const t = d?.tender;
+  const showForm = !!d && d.canBid && !!lines && (!d.myBid || isAuction);
   const o = status ? OUTCOME[status] : null;
 
   return (
@@ -192,11 +250,128 @@ export default function SupplierTender() {
       {err && <div className="alert danger">{err}</div>}
       {!d && !err && <div className="tp-empty">Loading…</div>}
 
+      {/* ── bid sheet: one row per item, Excel-style ── */}
+      {d && t && showForm && lines && (
+        <div className="card" data-bid-form="" style={{ marginBottom: 16 }}>
+          <div className="card-b">
+            <h3 style={{ fontSize: 16, fontWeight: 800, color: 'var(--navy)', marginBottom: 10 }}>{d.myBid ? 'New bid' : 'Your bid'}</h3>
+            {formErr && <div className="alert danger">{formErr}</div>}
+            <div className="xl-wrap">
+              <table className="xl-sheet" data-bid-sheet="">
+                <thead>
+                  <tr>
+                    <th className="rn">#</th>
+                    <th>Item</th>
+                    <th className="num">Required</th>
+                    <th>UoM</th>
+                    <th className="num">Offer qty</th>
+                    <th className="num">Unit price ({t.currency})</th>
+                    <th className="num">Line total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.map((l, i) => {
+                    const q = effQty(l);
+                    const e = rowErr(l);
+                    const skip = q === 0;
+                    return (
+                      <tr key={l.lineNo} className={skip ? 'skip' : e ? 'bad' : ''} data-bid-row={l.lineNo}>
+                        <td className="rn">{i + 1}</td>
+                        <td>{l.description}</td>
+                        <td className="num">{fmtNum(l.qty)}</td>
+                        <td>{l.uom}</td>
+                        {partial ? (
+                          <td className="in">
+                            <input type="number" min={0} max={l.qty} step="any" value={l.offerQty ?? ''}
+                                   data-bid-qty={l.lineNo} data-cell={`qty-${i}`} title={e ?? ''}
+                                   onKeyDown={ev => cellKey(ev, 'qty', i)} onPaste={ev => cellPaste(ev, 'qty', i)}
+                                   onChange={ev => setCell(i, 'qty', ev.target.value === '' ? null : Number(ev.target.value))} />
+                          </td>
+                        ) : (
+                          <td className="num">{fmtNum(l.qty)}</td>
+                        )}
+                        <td className="in">
+                          <input type="number" min={0} step="0.01" value={skip ? '' : l.unitPrice ?? ''} disabled={skip}
+                                 placeholder={skip ? 'No bid' : ''} data-bid-price={l.lineNo} data-cell={`price-${i}`} title={e ?? ''}
+                                 onKeyDown={ev => cellKey(ev, 'price', i)} onPaste={ev => cellPaste(ev, 'price', i)}
+                                 onChange={ev => setCell(i, 'price', ev.target.value === '' ? null : Number(ev.target.value))} />
+                        </td>
+                        <td className="num" data-bid-line-total={l.lineNo}>
+                          {e ? <span className="xl-err">{e}</span>
+                            : skip ? <span className="text-mute">No bid</span>
+                            : money((l.unitPrice as number) * (q as number), t.currency)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td colSpan={5}>Total{partial && lines.length > 1 ? ` · ${bidCount} of ${lines.length} items` : ''}</td>
+                    <td></td>
+                    <td className="num" data-bid-total="">{total === null ? (bidCount === 0 && lines.every(l => rowErr(l) === null) ? 'Bid on at least one item' : 'Enter every unit price') : money(total, t.currency)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            {tooHigh && <div className="text-sm" style={{ color: 'var(--danger)', marginTop: 6 }} data-bid-too-high="">
+              {ceiling !== null ? `Must be ${money(ceiling, t.currency)} or less.` : `Must be below ${money(myTotal, t.currency)}.`}
+            </div>}
+
+            <div className="xl-terms">
+              <label className="field"><span className="lbl">Delivery by</span>
+                <input type="date" value={terms.deliveryBy} min={fromToday(1)} data-bid-delivery=""
+                       onChange={e => setTerms({ ...terms, deliveryBy: e.target.value })} />
+                <span className="text-sm text-mute">{leadDays !== null && leadDays >= 1 ? `${plural(leadDays, 'day')} from today` : 'Pick a date after today'}</span>
+              </label>
+              <label className="field"><span className="lbl">Warranty until</span>
+                <input type="date" value={terms.warrantyUntil} min={fromToday(0, 1)} data-bid-warranty=""
+                       onChange={e => setTerms({ ...terms, warrantyUntil: e.target.value })} />
+                <span className="text-sm text-mute">{warrantyMo !== null && warrantyMo >= 1 ? `${plural(warrantyMo, 'month')} of warranty` : 'At least one month'}</span>
+              </label>
+              <label className="field"><span className="lbl">Payment due by</span>
+                <input type="date" value={terms.paymentBy} min={fromToday(1)} data-bid-payment=""
+                       onChange={e => setTerms({ ...terms, paymentBy: e.target.value })} />
+                <span className="text-sm text-mute">{payDays !== null && payDays >= 1 ? `${plural(payDays, 'day')} payment terms` : 'Pick a date after today'}</span>
+              </label>
+              <label className="field"><span className="lbl">Remarks (optional)</span>
+                <textarea rows={2} maxLength={2000} value={terms.remarks} onChange={e => setTerms({ ...terms, remarks: e.target.value })} />
+              </label>
+            </div>
+            {termsErr && <div className="text-sm" style={{ color: 'var(--danger)', marginBottom: 8 }} data-bid-terms-err="">{termsErr}</div>}
+
+            <div className="xl-actions">
+              {doc ? (
+                <div className="tp-doc" data-bid-doc="" style={{ flex: 1 }}>
+                  <Icon name="check" color="var(--success)" />
+                  <span style={{ flex: 1 }}><span className="tp-doc-name">{doc.name}</span> <span className="text-sm text-mute">{fileSize(doc.size)}</span></span>
+                  <button type="button" className="btn sm ghost" onClick={() => setDoc(null)}>Remove</button>
+                </div>
+              ) : (
+                <label className="tp-doc" style={{ cursor: 'pointer', borderStyle: 'dashed', flex: 1 }}>
+                  <Icon name="upload" color="var(--accent)" />
+                  <span className="text-sm">{busy === 'upload' ? 'Uploading…' : 'Quotation document (optional): PDF, Word, Excel or image'}</span>
+                  <input type="file" style={{ display: 'none' }} data-bid-file=""
+                         onChange={e => attach(e.target.files?.[0])} disabled={busy === 'upload'} />
+                </label>
+              )}
+              {d.myBid && (
+                <button className="btn ghost" onClick={() => { setLines(null); setFormErr(null); }}>Cancel</button>
+              )}
+              <button className="btn primary" disabled={total === null || termsErr !== null || busy !== null || tooHigh}
+                      onClick={() => setConfirming(true)} data-review-bid="">
+                Review bid
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {d && t && (
-        <div className="tp-detail">
+        <div className="tp-detail" style={showForm && !isAuction ? { gridTemplateColumns: '1fr' } : undefined}>
           <TenderInfo t={t} />
 
-          <div className="tp-sticky">
+          <div className="tp-sticky" style={showForm && !isAuction ? { display: 'none' } : undefined}>
             <div className="card" data-bid-panel="">
               <div className="card-b">
                 {/* ── live auction: countdown, lowest bid, my position ── */}
@@ -209,19 +384,25 @@ export default function SupplierTender() {
                     <div className="text-sm text-mute">Your bid</div>
                     <div className="tp-countdown">{money(d.myBid.total, t.currency)}</div>
                     <div className="text-sm text-mute" style={{ marginBottom: 10 }}>Submitted {fmtDate(d.myBid.submittedAt)}</div>
-                    <table className="tp-table" style={{ marginBottom: 10 }}>
-                      <tbody>
-                        {d.myBid.lines.map(l => {
-                          const tl = t.lines.find(x => x.lineNo === l.lineNo);
-                          return (
-                            <tr key={l.lineNo}>
-                              <td>{tl?.description ?? `Line ${l.lineNo}`}</td>
-                              <td style={{ textAlign: 'right' }} className="tp-money">{money(l.unitPrice, t.currency)} <span className="text-sm text-mute">/ {tl?.uom ?? 'unit'}</span></td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                    <div className="xl-wrap" style={{ marginBottom: 10 }}>
+                      <table className="xl-sheet" data-my-bid-lines="">
+                        <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Unit price</th><th className="num">Total</th></tr></thead>
+                        <tbody>
+                          {d.myBid.lines.map(l => {
+                            const tl = t.lines.find(x => x.lineNo === l.lineNo);
+                            const q = l.declined ? 0 : (l.offeredQty ?? tl?.quantity ?? 0);
+                            return (
+                              <tr key={l.lineNo} className={l.declined ? 'skip' : ''} data-my-bid-line={l.lineNo}>
+                                <td>{tl?.description ?? `Line ${l.lineNo}`}</td>
+                                <td className="num" data-my-bid-qty={l.lineNo}>{l.declined ? '—' : `${fmtNum(q)} ${tl?.uom ?? ''}`}</td>
+                                <td className="num">{l.declined ? '—' : money(l.unitPrice, t.currency)}</td>
+                                <td className="num">{l.declined ? 'No bid' : money((l.unitPrice ?? 0) * q, t.currency)}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                     <div className="text-sm" style={{ lineHeight: 1.8 }}>
                       Delivery <b>{d.myBid.leadTimeDays ?? '—'} days</b> · Warranty <b>{d.myBid.warrantyMonths ?? '—'} months</b><br />
                       Payment <b>{d.myBid.paymentTerms ?? '—'}</b>
@@ -259,78 +440,6 @@ export default function SupplierTender() {
                   </div>
                 )}
 
-                {d.canBid && lines && (!d.myBid || isAuction) && (
-                  <div data-bid-form="">
-                    <h3 style={{ fontSize: 16, fontWeight: 800, color: 'var(--navy)', marginBottom: 10 }}>{d.myBid ? 'New bid' : 'Your bid'}</h3>
-                    {formErr && <div className="alert danger">{formErr}</div>}
-                    {lines.map((l, i) => (
-                      <label key={l.lineNo} className="field" style={{ marginBottom: 10 }}>
-                        <span className="lbl">{l.description} · {l.qty} {l.uom}</span>
-                        <input type="number" min={0} step="0.01" placeholder={`Unit price (${t.currency})`}
-                               value={l.unitPrice ?? ''} data-bid-price={l.lineNo}
-                               onChange={e => {
-                                 const v = e.target.value === '' ? null : Number(e.target.value);
-                                 setLines(ls => ls!.map((x, j) => j === i ? { ...x, unitPrice: v } : x));
-                               }} />
-                      </label>
-                    ))}
-                    <div className="tp-fact" style={{ marginBottom: 12 }}>
-                      <div className="tp-fact-l">Total</div>
-                      <div className="tp-fact-v" data-bid-total="">{total === null ? 'Enter every unit price' : money(total, t.currency)}</div>
-                      {tooHigh && <div className="text-sm" style={{ color: 'var(--danger)', marginTop: 4 }} data-bid-too-high="">
-                        {ceiling !== null ? `Must be ${money(ceiling, t.currency)} or less.` : `Must be below ${money(myTotal, t.currency)}.`}
-                      </div>}
-                    </div>
-                    <div className="field-row">
-                      <label className="field"><span className="lbl">Delivery by</span>
-                        <input type="date" value={terms.deliveryBy} min={fromToday(1)} data-bid-delivery=""
-                               onChange={e => setTerms({ ...terms, deliveryBy: e.target.value })} />
-                        <span className="text-sm text-mute">{leadDays !== null && leadDays >= 1 ? `${plural(leadDays, 'day')} from today` : 'Pick a date after today'}</span>
-                      </label>
-                      <label className="field"><span className="lbl">Warranty until</span>
-                        <input type="date" value={terms.warrantyUntil} min={fromToday(0, 1)} data-bid-warranty=""
-                               onChange={e => setTerms({ ...terms, warrantyUntil: e.target.value })} />
-                        <span className="text-sm text-mute">{warrantyMo !== null && warrantyMo >= 1 ? `${plural(warrantyMo, 'month')} of warranty` : 'At least one month'}</span>
-                      </label>
-                    </div>
-                    <label className="field"><span className="lbl">Payment due by</span>
-                      <input type="date" value={terms.paymentBy} min={fromToday(1)} data-bid-payment=""
-                             onChange={e => setTerms({ ...terms, paymentBy: e.target.value })} />
-                      <span className="text-sm text-mute">{payDays !== null && payDays >= 1 ? `${plural(payDays, 'day')} payment terms` : 'Pick a date after today'}</span>
-                    </label>
-                    {termsErr && <div className="text-sm" style={{ color: 'var(--danger)', marginBottom: 8 }} data-bid-terms-err="">{termsErr}</div>}
-                    <label className="field"><span className="lbl">Remarks (optional)</span>
-                      <textarea rows={2} maxLength={2000} value={terms.remarks} onChange={e => setTerms({ ...terms, remarks: e.target.value })} />
-                    </label>
-
-                    <div className="lbl" style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-2)', textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 6 }}>Your quotation document (optional)</div>
-                    {doc ? (
-                      <div className="tp-doc" data-bid-doc="">
-                        <Icon name="check" color="var(--success)" />
-                        <span style={{ flex: 1 }}><span className="tp-doc-name">{doc.name}</span> <span className="text-sm text-mute">{fileSize(doc.size)}</span></span>
-                        <button type="button" className="btn sm ghost" onClick={() => setDoc(null)}>Remove</button>
-                      </div>
-                    ) : (
-                      <label className="tp-doc" style={{ cursor: 'pointer', borderStyle: 'dashed' }}>
-                        <Icon name="upload" color="var(--accent)" />
-                        <span className="text-sm">{busy === 'upload' ? 'Uploading…' : 'Attach PDF, Word, Excel or image'}</span>
-                        <input type="file" style={{ display: 'none' }} data-bid-file=""
-                               onChange={e => attach(e.target.files?.[0])} disabled={busy === 'upload'} />
-                      </label>
-                    )}
-
-                    <button className="btn primary" style={{ width: '100%', justifyContent: 'center', marginTop: 10 }}
-                            disabled={total === null || termsErr !== null || busy !== null || tooHigh} onClick={() => setConfirming(true)} data-review-bid="">
-                      Review bid
-                    </button>
-                    {d.myBid && (
-                      <button className="btn ghost" style={{ width: '100%', justifyContent: 'center', marginTop: 6 }} onClick={() => { setLines(null); setFormErr(null); }}>
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-                )}
-
                 {!d.myBid && !d.canBid && (
                   <div style={{ textAlign: 'center' }}>
                     <Icon name={t.accepting ? 'alert' : 'clock'} size={28} color="var(--text-mute)" />
@@ -352,11 +461,27 @@ export default function SupplierTender() {
         <div role="dialog" aria-modal="true"
              style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60 }}
              onClick={e => { if (e.target === e.currentTarget && !busy) setConfirming(false); }}>
-          <div style={{ width: 480, maxWidth: '94vw', background: 'var(--surface)', borderRadius: 14, padding: 22, border: '1px solid var(--line)' }} data-confirm-bid="">
+          <div style={{ width: 620, maxWidth: "94vw", background: 'var(--surface)', borderRadius: 14, padding: 22, border: '1px solid var(--line)' }} data-confirm-bid="">
             <h3 style={{ fontSize: 18, fontWeight: 800, color: 'var(--navy)', marginBottom: 6 }}>{isAuction ? 'Place this bid?' : 'Submit your final bid?'}</h3>
             <p className="text-sm text-mute" style={{ marginBottom: 12 }}>{t.title} · {t.rfqNumber}</p>
-            <div className="tp-fact" style={{ marginBottom: 10 }}>
-              <div className="tp-fact-l">Total</div><div className="tp-fact-v">{money(total, t.currency)}</div>
+            <div className="xl-wrap" style={{ marginBottom: 10, maxHeight: 260, overflowY: 'auto' }}>
+              <table className="xl-sheet" data-confirm-lines="">
+                <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Unit price</th><th className="num">Total</th></tr></thead>
+                <tbody>
+                  {lines.map(l => {
+                    const q = effQty(l) as number;
+                    return (
+                      <tr key={l.lineNo} className={q === 0 ? 'skip' : ''}>
+                        <td>{l.description}</td>
+                        <td className="num">{q === 0 ? '—' : `${fmtNum(q)}${q < l.qty ? ` of ${fmtNum(l.qty)}` : ''}`}</td>
+                        <td className="num">{q === 0 ? '—' : money(l.unitPrice, t.currency)}</td>
+                        <td className="num">{q === 0 ? 'No bid' : money((l.unitPrice as number) * q, t.currency)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot><tr><td colSpan={3}>Total</td><td className="num">{money(total, t.currency)}</td></tr></tfoot>
+              </table>
             </div>
             <div className="text-sm" style={{ marginBottom: 12 }}>
               Delivery by <b>{longDate(terms.deliveryBy)}</b> ({plural(leadDays ?? 0, 'day')}) · warranty until <b>{longDate(terms.warrantyUntil)}</b> ({plural(warrantyMo ?? 0, 'month')}) · payment by <b>{longDate(terms.paymentBy)}</b> ({plural(payDays ?? 0, 'day')}){doc ? ` · document: ${doc.name}` : ' · no document attached'}

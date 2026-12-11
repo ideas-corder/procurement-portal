@@ -230,6 +230,12 @@ export type QuotationLineInput = {
   unitPrice: number;
   /** The prototype's per-line "declined" checkbox: TRUE = will not supply. */
   declined?: boolean;
+  /**
+   * Partial quantity (migration 087): how many of the RFQ line's units this
+   * bid offers. Omitted = the full quantity. Must be above 0 and not above the
+   * RFQ quantity. The CALLER decides where a partial quantity is allowed.
+   */
+  offeredQty?: number | null;
   remarks?: string;
   /**
    * The AUTHORITATIVE per-line rates. Everything else on the line
@@ -1484,12 +1490,23 @@ export class QuotationService {
           );
         }
       }
+      // Partial quantity: stored only when it is LESS than the RFQ quantity,
+      // so a full-quantity line stays NULL exactly like every older quote.
+      const rfqQty = qtyBy.get(no)!;
+      let offered: number | null = null;
+      if (!declined && l.offeredQty !== undefined && l.offeredQty !== null) {
+        const o = Number(l.offeredQty);
+        if (!(o > 0) || o > rfqQty) {
+          throw new BadRequestException(`line ${no}: offered quantity must be above 0 and at most ${rfqQty}`);
+        }
+        offered = o < rfqQty ? o : null;
+      }
       // A declined line contributes NOTHING — it is not a zero-priced line.
       // The prototype's per-line table has a declined checkbox precisely so a
       // vendor can decline one line without implying they quoted it for free.
       if (declined) {
         return {
-          no, unit, declined, gross: 0, discPct, discount: 0, net: 0, taxPct, tax: 0, lineTotal: 0,
+          no, unit, declined, offered: null as number | null, gross: 0, discPct, discount: 0, net: 0, taxPct, tax: 0, lineTotal: 0,
           // total_price keeps its pre-055 meaning (gross) so the CS lock and the
           // award sheet still read a sane figure on a declined line.
           totalPrice: 0,
@@ -1497,11 +1514,11 @@ export class QuotationService {
         };
       }
       const w = quoteLineWaterfall({
-        unit, qty: qtyBy.get(no)!, discountPercent: discPct, taxPercent: taxPct,
+        unit, qty: offered ?? rfqQty, discountPercent: discPct, taxPercent: taxPct,
         taxesIncluded, basis,
       });
       return {
-        no, unit, declined, gross: w.gross, discPct, discount: w.discount, net: w.net,
+        no, unit, declined, offered, gross: w.gross, discPct, discount: w.discount, net: w.net,
         taxPct, tax: w.tax, lineTotal: w.lineTotal,
         totalPrice: w.gross,
         warrantyMonths: l.warrantyMonths ?? null, remarks: l.remarks ?? null,
@@ -1592,15 +1609,15 @@ export class QuotationService {
           `INSERT INTO proc.quotation_lines
              (quotation_id, rfq_id, rfq_line_no, unit_price, total_price, declined, remarks,
               gross_amount, discount_percent, discount_amount, net_amount,
-              tax_percent, tax_amount, line_total, warranty_months)
+              tax_percent, tax_amount, line_total, warranty_months, offered_qty)
            VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7,
                    $8, $9, $10, $11,
-                   $12, $13, $14, $15)
+                   $12, $13, $14, $15, $16)
            RETURNING 1`,
           [
             q.id, rfqId, l.no, l.unit, l.totalPrice, l.declined, l.remarks,
             l.gross, l.discPct, l.discount, l.net,
-            l.taxPct, l.tax, l.lineTotal, l.warrantyMonths,
+            l.taxPct, l.tax, l.lineTotal, l.warrantyMonths, (l as any).offered ?? null,
           ],
         );
         // RETURNING is load-bearing: through the CSV psql bridge a statement

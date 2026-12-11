@@ -15,6 +15,11 @@ class SupplierLineDto {
    * storing a zero-priced line the vendor never agreed to.
    */
   @IsOptional() @IsNumber() @Min(0) unitPrice!: number | null;
+  /**
+   * Quantity offered on this line (partial bids, migration 087). Omitted = the
+   * full tender quantity; 0 = not bidding on this item.
+   */
+  @IsOptional() @IsNumber() @Min(0) qty?: number | null;
 }
 
 class SupplierQuoteDto {

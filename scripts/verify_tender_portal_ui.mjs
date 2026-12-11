@@ -122,8 +122,26 @@ await vp.waitForSelector('[data-prepare-bid]', { timeout: 30000 });
 check(!(await vp.textContent('[data-tender-info]')).includes('Budget'), 'supplier sees no budget');
 await vp.click('[data-prepare-bid]');
 await vp.waitForSelector('[data-bid-form]', { timeout: 30000 });
-await vp.fill('[data-bid-price="1"]', '140000');
+// Excel-style sheet: one row per item, offer qty + unit price cells (2026-12-11).
+check(await vp.locator('[data-bid-sheet] [data-bid-row]').count() === 2 && (await vp.inputValue('[data-bid-qty="1"]')) === '2', 'bid sheet: a row per item, offer qty starts at the full quantity');
+// Paste two cells from Excel into the price column: fills down.
+await vp.locator('[data-cell="price-0"]').evaluate((el, text) => {
+  const dt = new DataTransfer(); dt.setData('text/plain', text);
+  el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+}, '140,000\n3500\n');
+check((await vp.inputValue('[data-bid-price="1"]')) === '140000' && (await vp.inputValue('[data-bid-price="2"]')) === '3500', 'pasting a column from Excel fills the prices down');
+await vp.focus('[data-cell="price-0"]'); await vp.keyboard.press('Enter');
+check(await vp.evaluate(() => document.activeElement?.getAttribute('data-cell')) === 'price-1', 'Enter moves down the column');
+await vp.fill('[data-bid-qty="1"]', '3');
+check((await vp.textContent('[data-bid-line-total="1"]')).includes('At most 2') && await vp.isDisabled('[data-review-bid]'), 'offering more than asked is flagged and blocks the bid');
+await vp.fill('[data-bid-qty="1"]', '1');
+check((await vp.textContent('[data-bid-total]')).includes('147,000'), 'partial quantity: total uses 1 laptop (140,000 + 2 bags 7,000)');
+await vp.fill('[data-bid-qty="2"]', '0');
+check((await vp.textContent('[data-bid-line-total="2"]')).includes('No bid') && (await vp.textContent('[data-bid-total]')).includes('140,000'), 'qty 0 skips the item');
+await vp.fill('[data-bid-qty="1"]', '2');
+await vp.fill('[data-bid-qty="2"]', '2');
 await vp.fill('[data-bid-price="2"]', '3500');
+await vp.screenshot({ path: `${SHOTS}/d4b-bid-sheet.png`, fullPage: true });
 // Terms are dates: delivery in 12 days, warranty for 14 months, payment in 45 days.
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
@@ -160,6 +178,7 @@ await pp.reload({ waitUntil: 'networkidle' });
 await pp.waitForSelector('[data-td-stage="closed"]', { timeout: 30000 });
 bt = await pp.textContent('[data-td-bidders]');
 check(bt.includes('287,000') && bt.includes('12 days') && bt.includes('14 months') && bt.includes('45 days'), 'after the deadline the price and the chosen terms show', bt.slice(0, 300));
+check(await pp.locator('[data-td-compare] [data-td-compare-row]').count() === 2 && (await pp.textContent('[data-td-compare]')).includes('140,000'), 'item-wise comparison sheet after the deadline');
 await pp.screenshot({ path: `${SHOTS}/d7-closed.png`, fullPage: true });
 await pp.click(`[data-td-approve="${VENDOR}"]`);
 await pp.waitForSelector('[data-td-confirm]');

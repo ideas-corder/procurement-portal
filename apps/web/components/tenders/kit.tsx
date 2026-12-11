@@ -32,6 +32,7 @@ export type Tender = {
   documents: TenderDoc[];
   /** Live auction (2026-12-11); absent on older payloads = sealed. */
   biddingMode?: 'sealed' | 'auction';
+  partialQty?: boolean;
   /** Bidders and the public get only minDecrementPct (they must not know the deadline can move). */
   auction?: {
     windowMinutes?: number; extendByMinutes?: number; maxExtensions?: number; extensionsUsed?: number;

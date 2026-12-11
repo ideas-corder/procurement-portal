@@ -29,7 +29,7 @@ import {
 
 /** What the supplier portal form may send. Mirrors the prototype's fields. */
 export type SupplierQuoteBody = {
-  lines: Array<{ lineNo: number; unitPrice: number | string | null }>;
+  lines: Array<{ lineNo: number; unitPrice: number | string | null; qty?: number | null }>;
   totalAmount?: number | null;
   /** The prototype's select LABELS ("7 days"), not the stored integers. */
   leadTime?: string | null;
@@ -295,7 +295,7 @@ export class SupplierService {
 
     const mineLines = current
       ? await this.db.query<any>(
-          `SELECT rfq_line_no, unit_price, declined, remarks
+          `SELECT rfq_line_no, unit_price, declined, remarks, offered_qty
              FROM proc.quotation_lines
             WHERE quotation_id = $1::uuid
             ORDER BY rfq_line_no`,
@@ -433,8 +433,41 @@ export class SupplierService {
       l.description = src.description;
     }
 
+    // Partial bids (user request 2026-12-11). Per line the supplier may offer
+    // fewer units than asked (100 laptops wanted, 50 offered) or skip an item
+    // (qty 0). Allowed only on a DIRECT, SEALED open tender: a live auction
+    // compares totals, so fewer units would look like a lower bid, and a
+    // PR-based tender goes to the comparative statement, which assumes the
+    // full quantity.
+    const offered = new Map<number, number>();
+    for (const l of body?.lines ?? []) {
+      if (l.qty === undefined || l.qty === null) continue;
+      const q = Number(l.qty);
+      const src = real.get(Number(l.lineNo));
+      if (!Number.isFinite(q) || q < 0) throw new BadRequestException(`line ${l.lineNo}: quantity cannot be negative`);
+      if (src && q > Number(src.qty)) throw new BadRequestException(`"${src.description}": you can offer at most ${src.qty}.`);
+      offered.set(Number(l.lineNo), q);
+    }
+    const partial = lines.some(l => offered.has(l.lineNo) && offered.get(l.lineNo)! < l.qty);
+    if (partial) {
+      const kind = await this.db.query<any>(
+        `SELECT rf.pr_id, rf.bidding_mode, rf.sourcing_mode
+           FROM proc.rfq_invitations i JOIN proc.rfq rf ON rf.id = i.rfq_id
+          WHERE i.id = $1::uuid AND i.vendor_id = $2::uuid`,
+        [invitationId, vendorId], { bypassRls: true },
+      );
+      const k = kind.rows[0] ?? {};
+      if (k.sourcing_mode !== 'open_tender' || k.pr_id || k.bidding_mode === 'auction') {
+        throw new BadRequestException('This tender needs a bid on the full quantity of every item.');
+      }
+    }
+    const skipped = new Set(lines.filter(l => offered.get(l.lineNo) === 0).map(l => l.lineNo));
+    const bidLines = lines.filter(l => !skipped.has(l.lineNo));
+    if (bidLines.length === 0) throw new BadRequestException('Enter a quantity and price for at least one item.');
+    for (const l of bidLines) if (offered.has(l.lineNo)) l.qty = offered.get(l.lineNo)!;
+
     const v = validateSupplierQuote({
-      lines,
+      lines: bidLines,
       totalAmount: body?.totalAmount,
       leadTime: body?.leadTime,
       warranty: body?.warranty,
@@ -484,7 +517,9 @@ export class SupplierService {
       warrantyMonths: warranty ?? undefined,
       paymentTerms: body?.paymentTerms ?? undefined,
       notes: body?.remarks ?? undefined,
-      lines: lines.map(l => ({ rfqLineNo: l.lineNo, unitPrice: Number(l.unitPrice) })),
+      lines: lines.map(l => skipped.has(l.lineNo)
+        ? { rfqLineNo: l.lineNo, unitPrice: 0, declined: true }
+        : { rfqLineNo: l.lineNo, unitPrice: Number(l.unitPrice), offeredQty: offered.has(l.lineNo) ? offered.get(l.lineNo)! : undefined }),
     };
 
     const result = await this.quotations.submitAsVendor({

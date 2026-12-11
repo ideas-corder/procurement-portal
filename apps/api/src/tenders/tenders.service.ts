@@ -100,6 +100,8 @@ function shapeTender(r: any) {
     documents: json(r.documents).map((d: any) => ({ id: d.id, name: d.name, size: num(d.size), kind: d.kind })),
     // Live auction (migration 082). Public: these are the published rules.
     biddingMode: (r.bidding_mode === 'auction' ? 'auction' : 'sealed') as 'sealed' | 'auction',
+    // A bidder may offer part of a line (50 of 100) only on a sealed tender with no PR behind it.
+    partialQty: r.bidding_mode !== 'auction' && !r.pr_id,
     auction: r.bidding_mode === 'auction' ? {
       windowMinutes: num(r.auction_extend_window_minutes),
       extendByMinutes: num(r.auction_extend_by_minutes),
@@ -183,7 +185,11 @@ export class TendersService {
               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name))
                           FROM proc.quotation_attachments qa
                           JOIN core.attachment_registry a ON a.id = qa.attachment_id
-                         WHERE qa.quotation_id = q.id AND a.status <> 'VOID'), '[]'::jsonb) AS attachments
+                         WHERE qa.quotation_id = q.id AND a.status <> 'VOID'), '[]'::jsonb) AS attachments,
+              COALESCE((SELECT jsonb_agg(jsonb_build_object('lineNo', ql.rfq_line_no, 'unitPrice', ql.unit_price,
+                                                            'offeredQty', ql.offered_qty, 'declined', ql.declined)
+                                         ORDER BY ql.rfq_line_no)
+                          FROM proc.quotation_lines ql WHERE ql.quotation_id = q.id), '[]'::jsonb) AS bid_lines
          FROM proc.rfq_invitations i
          JOIN core.vendors v ON v.id = i.vendor_id
          LEFT JOIN LATERAL (
@@ -211,6 +217,12 @@ export class TendersService {
       paymentTerms: b.payment_terms ?? null,
       notes: b.notes ?? null,
       attachments: json(b.attachments),
+      // Per item: what was offered (qty may be part of the line; NULL = the full qty).
+      // Only after the deadline: a sealed tender sends no lines at all.
+      lines: sealed ? [] : json(b.bid_lines).map((l: any) => ({
+        lineNo: Number(l.lineNo), unitPrice: num(l.unitPrice),
+        offeredQty: l.offeredQty == null ? null : Number(l.offeredQty), declined: l.declined === true,
+      })),
       // Approval (migration 083): more than one bidder may be approved.
       approved: Boolean(b.approved_at),
       approvedAt: b.approved_at ?? null,
@@ -667,7 +679,7 @@ export class TendersService {
                        WHERE rl.rfq_id = $1::uuid AND vc.vendor_id = $2::uuid) AS in_category,
               q.version, q.total_amount, q.submitted_at, q.state AS quote_state, q.lead_time_days,
               q.warranty_months, q.payment_terms, q.notes,
-              COALESCE((SELECT jsonb_agg(jsonb_build_object('lineNo', ql.rfq_line_no, 'unitPrice', ql.unit_price) ORDER BY ql.rfq_line_no)
+              COALESCE((SELECT jsonb_agg(jsonb_build_object('lineNo', ql.rfq_line_no, 'unitPrice', ql.unit_price, 'offeredQty', ql.offered_qty, 'declined', ql.declined) ORDER BY ql.rfq_line_no)
                           FROM proc.quotation_lines ql WHERE ql.quotation_id = q.id), '[]'::jsonb) AS bid_lines,
               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name))
                           FROM proc.quotation_attachments qa JOIN core.attachment_registry a ON a.id = qa.attachment_id
@@ -702,7 +714,7 @@ export class TendersService {
             warrantyMonths: num(m.warranty_months),
             paymentTerms: m.payment_terms ?? null,
             remarks: m.notes ?? null,
-            lines: json(m.bid_lines).map((l: any) => ({ lineNo: Number(l.lineNo), unitPrice: num(l.unitPrice) })),
+            lines: json(m.bid_lines).map((l: any) => ({ lineNo: Number(l.lineNo), unitPrice: num(l.unitPrice), offeredQty: l.offeredQty == null ? null : Number(l.offeredQty), declined: l.declined === true })),
             documents: json(m.bid_docs),
           }
         : null,

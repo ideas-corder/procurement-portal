@@ -18,6 +18,8 @@ type Bid = {
   submittedAt: string | null; state: string | null; total: number | null; currency: string;
   leadTimeDays: number | null; warrantyMonths: number | null; paymentTerms: string | null;
   attachments: Array<{ id: string; name: string }>;
+  // Per item (empty while sealed). offeredQty NULL = the full quantity.
+  lines?: Array<{ lineNo: number; unitPrice: number | null; offeredQty: number | null; declined: boolean }>;
   approved: boolean; approvedAt: string | null; email: string | null;
 };
 type Detail = {
@@ -230,6 +232,69 @@ export default function TenderDetail() {
               )}
             </div>
           </div>
+
+          {/* Item-wise comparison: one row per item, one column group per bidder. */}
+          {!t.sealed && sorted.length > 0 && sorted.some(b => (b.lines?.length ?? 0) > 0) && (
+            <div className="card" style={{ marginTop: 16 }} data-td-compare="">
+              <div className="card-h"><h3>Item-wise comparison</h3></div>
+              <div className="card-b">
+                <div className="xl-wrap">
+                  <table className="xl-sheet">
+                    <thead>
+                      <tr>
+                        <th className="rn" rowSpan={2}>#</th>
+                        <th rowSpan={2}>Item</th>
+                        <th className="num" rowSpan={2}>Required</th>
+                        {sorted.map(b => <th key={b.vendorId} colSpan={3} style={{ textAlign: 'center' }}>{b.vendorName}</th>)}
+                      </tr>
+                      <tr>
+                        {sorted.map(b => [
+                          <th key={`${b.vendorId}q`} className="num">Qty</th>,
+                          <th key={`${b.vendorId}p`} className="num">Unit price</th>,
+                          <th key={`${b.vendorId}t`} className="num">Total</th>,
+                        ])}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {t.lines.map((tl, i) => {
+                        const cells = sorted.map(b => {
+                          const l = b.lines?.find(x => x.lineNo === tl.lineNo);
+                          const q = !l || l.declined ? 0 : (l.offeredQty ?? tl.quantity ?? 0);
+                          return { b, l, q };
+                        });
+                        const prices = cells.filter(c => c.q > 0 && c.l?.unitPrice != null).map(c => c.l!.unitPrice as number);
+                        const best = prices.length > 1 ? Math.min(...prices) : null;
+                        return (
+                          <tr key={tl.lineNo} data-td-compare-row={tl.lineNo}>
+                            <td className="rn">{i + 1}</td>
+                            <td>{tl.description}</td>
+                            <td className="num">{tl.quantity ?? '—'} {tl.uom}</td>
+                            {cells.map(({ b, l, q }) => q === 0 ? (
+                              <td key={b.vendorId} colSpan={3} className="num text-mute">No bid</td>
+                            ) : [
+                              <td key={`${b.vendorId}q`} className="num" data-td-compare-qty={`${b.vendorName}|${tl.lineNo}`}>
+                                {q}{tl.quantity != null && q < tl.quantity && <span className="pill warn" style={{ marginLeft: 6 }}>Partial</span>}
+                              </td>,
+                              <td key={`${b.vendorId}p`} className="num" style={best !== null && l!.unitPrice === best ? { background: '#F0FDF4', fontWeight: 700 } : undefined}>
+                                {money(l!.unitPrice, b.currency)}
+                              </td>,
+                              <td key={`${b.vendorId}t`} className="num">{money((l!.unitPrice ?? 0) * q, b.currency)}</td>,
+                            ])}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td colSpan={3}>Total</td>
+                        {sorted.map(b => <td key={b.vendorId} colSpan={3} className="num">{money(b.total, b.currency)}</td>)}
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
 
