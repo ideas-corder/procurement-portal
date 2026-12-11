@@ -6,6 +6,7 @@ import { pgIntArray } from '../db/pg-array';
 import { roleAllowed } from '@procurement/roles';
 import { RFQ_SOURCING_STAGES } from './rfq.service';
 import { assertPrVisible } from './pr-visibility';
+import { auctionBidProblem } from '../tenders/auction';
 
 type Ctx = SessionContext;
 
@@ -411,6 +412,13 @@ export class QuotationService {
        * that needs it least.
        */
       strictForm?: boolean;
+      /**
+       * Live auction: proc.fn_auction_claim already decided, under a row lock,
+       * that bidding was open when this bid arrived (and moved the deadline if
+       * needed). Re-checking here could refuse a bid that was accepted a few
+       * milliseconds before the deadline.
+       */
+      deadlineClaimed?: boolean;
     },
   ) {
     const { rfqId, vendorId, userId, body, invitationId, revise } = args;
@@ -426,7 +434,7 @@ export class QuotationService {
       [rfqId],
     );
     const m = mode.rows[0];
-    if (m && m.sourcing_mode === 'open_tender' && (m.closed === true || m.closed === 't')) {
+    if (m && m.sourcing_mode === 'open_tender' && !args.deadlineClaimed && (m.closed === true || m.closed === 't')) {
       throw new BadRequestException(
         `Tender ${m.rfq_number} closed for bidding at ${m.deadline_at} - bids can no longer be submitted or changed.`,
       );
@@ -563,7 +571,8 @@ export class QuotationService {
       // 404, not a 403 — a 403 would confirm the invitation exists.
       const inv = await run<any>(
         `SELECT i.id, i.rfq_id, i.vendor_id, i.submitted, i.declined,
-                rf.state AS rfq_state, rf.currency AS rfq_currency, rf.sourcing_mode, rf.rfq_number
+                rf.state AS rfq_state, rf.currency AS rfq_currency, rf.sourcing_mode, rf.rfq_number,
+                rf.bidding_mode, rf.auction_min_decrement_pct
            FROM proc.rfq_invitations i
            JOIN proc.rfq rf ON rf.id = i.rfq_id
           WHERE i.id = $1::uuid AND i.vendor_id = $2::uuid`,
@@ -571,11 +580,13 @@ export class QuotationService {
       );
       if (inv.rows.length === 0) throw new NotFoundException('invitation not found');
       const invitation = inv.rows[0];
+      const isAuction = invitation.sourcing_mode === 'open_tender' && invitation.bidding_mode === 'auction';
 
       // OPEN TENDER: ONE BID, FINAL. A supplier cannot revise a tender bid once
       // it is in (user decision, 2026-11-24). An invited RFQ keeps its revision
-      // chain unchanged.
-      if (invitation.sourcing_mode === 'open_tender') {
+      // chain unchanged. A LIVE AUCTION (migration 082) is the exception: there a
+      // supplier lowers its bid as often as it likes until the deadline.
+      if (invitation.sourcing_mode === 'open_tender' && !isAuction) {
         const prior = await run<any>(
           `SELECT version FROM proc.quotations
             WHERE rfq_id = $1::uuid AND vendor_id = $2::uuid
@@ -612,7 +623,7 @@ export class QuotationService {
         throw new BadRequestException(`This RFQ is quoted in ${rfqCurrency}. Enter your prices in ${rfqCurrency}.`);
       }
 
-      return this.appendVersion(run, {
+      const append = (deadlineClaimed: boolean) => this.appendVersion(run, {
         rfqId: invitation.rfq_id,
         rfqCurrency: invitation.rfq_currency,
         vendorId: expectedVendorId,
@@ -623,7 +634,54 @@ export class QuotationService {
         // the way record() does would strand a vendor who genuinely wants to
         // change their price, with no /supersede available to them.
         revise: true,
+        deadlineClaimed,
       });
+      if (!isAuction) return append(false);
+
+      // ── LIVE AUCTION ─────────────────────────────────────────────────────
+      // 1. The new bid must beat the supplier's own current one (and by the
+      //    tender's minimum drop). Checked BEFORE the claim, so a refused bid
+      //    never moves the deadline.
+      const qty = await run<any>(`SELECT line_no, quantity FROM proc.rfq_lines WHERE rfq_id = $1::uuid`, [invitation.rfq_id]);
+      const q = new Map(qty.rows.map((l: any) => [Number(l.line_no), Number(l.quantity)]));
+      const newTotal = Math.round((body?.lines ?? [])
+        .reduce((s, l) => s + Number(l.unitPrice) * (q.get(Number(l.rfqLineNo)) ?? 0), 0) * 100) / 100;
+      const prev = await run<any>(
+        `SELECT total_amount FROM proc.quotations
+          WHERE rfq_id = $1::uuid AND vendor_id = $2::uuid AND state = 'Submitted'
+          ORDER BY version DESC LIMIT 1`,
+        [invitation.rfq_id, expectedVendorId],
+      );
+      const prevTotal = prev.rows.length ? Number(prev.rows[0].total_amount) : null;
+      const pct = invitation.auction_min_decrement_pct === null || invitation.auction_min_decrement_pct === undefined
+        ? null : Number(invitation.auction_min_decrement_pct);
+      const problem = auctionBidProblem(prevTotal, newTotal, pct);
+      if (problem) throw new BadRequestException(problem);
+
+      // 2. Claim the moment: is bidding open, and does this bid extend the
+      //    deadline? One statement, row-locked, database clock (082).
+      let claim: any;
+      try {
+        claim = (await run<any>(`SELECT * FROM proc.fn_auction_claim($1::uuid, $2::uuid)`, [invitation.rfq_id, expectedVendorId])).rows[0];
+      } catch (e: any) {
+        throw new BadRequestException(String(e?.message ?? 'Bidding is closed.'));
+      }
+      const extended = claim.extended === true || claim.extended === 't';
+
+      // 3. Store the bid. If that fails after an extension, take the extension back.
+      try {
+        const result = await append(true);
+        return {
+          ...result,
+          auction: { deadlineAt: claim.deadline_at, extended, extensionsUsed: Number(claim.extend_count) },
+        };
+      } catch (e) {
+        if (extended) {
+          await run(`SELECT proc.fn_auction_unclaim($1::uuid, $2::int)`, [invitation.rfq_id, Number(claim.extend_count)])
+            .catch(() => undefined);
+        }
+        throw e;
+      }
     });
   }
 

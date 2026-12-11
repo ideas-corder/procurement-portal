@@ -6,6 +6,7 @@ import { DbService } from '../db/db.service';
 import { pgArray } from '../db/pg-array';
 import { AttachmentsService } from '../attachments/attachments.service';
 import { isSealed, maskBids } from '../sourcing/tender.seal';
+import { auctionSettingsFrom } from './auction';
 
 /**
  * Tenders: a separate, simple flow.
@@ -28,6 +29,8 @@ const TENDER_SELECT = `
          rf.deadline_at, rf.issued_at, rf.budget_min, rf.budget_max, rf.security_deposit,
          rf.sourcing_mode, rf.pr_id,
          rf.awarded_vendor_id, rf.awarded_at, rf.award_note,
+         rf.bidding_mode, rf.auction_extend_window_minutes, rf.auction_extend_by_minutes,
+         rf.auction_extend_max, rf.auction_extend_count, rf.auction_min_decrement_pct, rf.initial_deadline_at,
          (SELECT legal_name FROM core.vendors WHERE id = rf.awarded_vendor_id) AS approved_vendor,
          (rf.state = 'Open' AND rf.deadline_at > now()) AS accepting,
          pr.pr_number, pr.status AS pr_status, pr.title AS pr_title, pr.estimated_amount,
@@ -94,6 +97,16 @@ function shapeTender(r: any) {
       lineNo: Number(l.line_no), description: l.description, quantity: num(l.quantity), uom: l.uom, category: l.category ?? null,
     })),
     documents: json(r.documents).map((d: any) => ({ id: d.id, name: d.name, size: num(d.size), kind: d.kind })),
+    // Live auction (migration 082). Public: these are the published rules.
+    biddingMode: (r.bidding_mode === 'auction' ? 'auction' : 'sealed') as 'sealed' | 'auction',
+    auction: r.bidding_mode === 'auction' ? {
+      windowMinutes: num(r.auction_extend_window_minutes),
+      extendByMinutes: num(r.auction_extend_by_minutes),
+      maxExtensions: num(r.auction_extend_max),
+      extensionsUsed: num(r.auction_extend_count) ?? 0,
+      minDecrementPct: num(r.auction_min_decrement_pct),
+      originalDeadlineAt: r.initial_deadline_at ?? null,
+    } : null,
   };
 }
 
@@ -263,6 +276,8 @@ export class TendersService {
       throw new BadRequestException('The minimum budget cannot be above the maximum.');
     }
     const currency = String(body?.currency ?? 'PKR').trim().toUpperCase() || 'PKR';
+    // Sealed (default) or live auction with auto-extend (migration 082).
+    const auction = auctionSettingsFrom(body);
 
     const ctx = { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true };
     // Validate every category before writing anything.
@@ -279,12 +294,16 @@ export class TendersService {
       const ins = await run<any>(
         `INSERT INTO proc.rfq
            (rfq_number, pr_id, created_by_user_id, deadline_at, initial_deadline_at, state, currency,
-            created_at, issued_at, title, sourcing_mode, tender_notes, budget_min, budget_max, security_deposit)
+            created_at, issued_at, title, sourcing_mode, tender_notes, budget_min, budget_max, security_deposit,
+            bidding_mode, auction_extend_window_minutes, auction_extend_by_minutes, auction_extend_max,
+            auction_min_decrement_pct)
          VALUES ($1, NULL, $2::uuid, $3::timestamptz, $3::timestamptz, 'Open', $4,
-                 now(), now(), $5, 'open_tender', $6, $7, $8, $9)
+                 now(), now(), $5, 'open_tender', $6, $7, $8, $9,
+                 $10, $11, $12, $13, $14)
          RETURNING id, rfq_number, deadline_at`,
         [no.rows[0].rfq_number, user.id, deadline.toISOString(), currency, title, notes || null,
-         budgetMin, budgetMax, deposit],
+         budgetMin, budgetMax, deposit,
+         auction.mode, auction.windowMinutes, auction.extendByMinutes, auction.maxExtensions, auction.minDecrementPct],
       );
       const rfq = ins.rows[0];
       for (let i = 0; i < lines.length; i++) {
@@ -298,7 +317,7 @@ export class TendersService {
       await run(
         `INSERT INTO audit.audit_log (actor_user_id, entity, entity_id, action, before, after, reason)
          VALUES ($1::uuid, 'proc.rfq', $2::uuid, 'create', NULL, $3::jsonb, NULL)`,
-        [user.id, rfq.id, JSON.stringify({ rfq_number: rfq.rfq_number, title, deadline_at: rfq.deadline_at, lines: lines.length })],
+        [user.id, rfq.id, JSON.stringify({ rfq_number: rfq.rfq_number, title, deadline_at: rfq.deadline_at, lines: lines.length, bidding: auction })],
       );
       return { id: rfq.id, rfqNumber: rfq.rfq_number, deadlineAt: rfq.deadline_at };
     });
@@ -504,7 +523,8 @@ export class TendersService {
       tender: t,
       invitationId: m.invitation_id ?? null,
       eligible: m.in_category === true,
-      canBid: t.accepting && !hasBid && m.in_category === true,
+      // Sealed: one bid, final. Live auction: bid again (lower) until the deadline.
+      canBid: t.accepting && m.in_category === true && (t.biddingMode === 'auction' || !hasBid),
       myBid: hasBid
         ? {
             version: Number(m.version),
