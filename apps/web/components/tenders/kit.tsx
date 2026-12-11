@@ -194,7 +194,7 @@ export function TenderCard({ t, onOpen, badge, footerRight, children, testId }: 
 }) {
   const st = statusOf(t);
   return (
-    <button type="button" className="tp-card" onClick={onOpen} data-tender-card={testId ?? t.id}>
+    <button type="button" className="tp-card" onClick={onOpen} data-tender-card={testId ?? t.id} data-status={st.key}>
       <div className="tp-card-top">
         <CategoryIcon code={t.categories[0]} />
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -251,20 +251,34 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
 
 // ─── filtering ───────────────────────────────────────────────────────────────
 
-export type TenderFilter = { q: string; category: string; closing: 'any' | '3d' | '7d'; budgetMax: string };
-export const EMPTY_FILTER: TenderFilter = { q: '', category: '', closing: 'any', budgetMax: '' };
+/**
+ * `posted` (when the tender was published) is optional so filters saved in a
+ * browser before it existed still work; missing means "any time".
+ */
+export type TenderFilter = {
+  q: string; category: string; closing: 'any' | '24h' | '3d' | '7d'; budgetMax: string;
+  posted?: 'any' | '1d' | '7d' | '30d';
+};
+export const EMPTY_FILTER: TenderFilter = { q: '', category: '', closing: 'any', budgetMax: '', posted: 'any' };
+
+const CLOSING_MS: Record<string, number> = { '24h': 86400e3, '3d': 3 * 86400e3, '7d': 7 * 86400e3 };
+const POSTED_MS: Record<string, number> = { '1d': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
 
 export function applyFilter<T extends Tender>(list: T[], f: TenderFilter, nowMs = Date.now()): T[] {
-  const q = f.q.trim().toLowerCase();
+  const q = (f.q ?? '').trim().toLowerCase();
   const cap = f.budgetMax ? Number(f.budgetMax) : null;
   return list.filter(t => {
     if (q && !`${t.title} ${t.rfqNumber} ${t.notes ?? ''} ${t.lines.map(l => l.description).join(' ')} ${t.categoryNames.join(' ')}`
       .toLowerCase().includes(q)) return false;
     if (f.category && !t.categories.includes(f.category)) return false;
-    if (f.closing !== 'any') {
-      const lim = (f.closing === '3d' ? 3 : 7) * 86400e3;
+    if (f.closing && f.closing !== 'any') {
+      const lim = CLOSING_MS[f.closing] ?? 7 * 86400e3;
       const left = new Date(t.deadlineAt).getTime() - nowMs;
       if (!(t.accepting && left > 0 && left <= lim)) return false;
+    }
+    if (f.posted && f.posted !== 'any') {
+      const age = nowMs - new Date(t.postedAt ?? 0).getTime();
+      if (!t.postedAt || !(age >= 0 && age <= POSTED_MS[f.posted])) return false;
     }
     if (cap !== null && Number.isFinite(cap)) {
       const lo = t.budgetMin ?? t.budgetMax;
@@ -292,6 +306,7 @@ export function FilterBar({ f, set, categories, extra }: {
       </select>
       <select value={f.closing} onChange={e => set({ ...f, closing: e.target.value as TenderFilter['closing'] })} data-filter-closing="">
         <option value="any">Any deadline</option>
+        <option value="24h">Closing in 24 hours</option>
         <option value="3d">Closing in 3 days</option>
         <option value="7d">Closing in 7 days</option>
       </select>
@@ -303,6 +318,41 @@ export function FilterBar({ f, set, categories, extra }: {
       )}
     </div>
   );
+}
+
+// ─── sorting ─────────────────────────────────────────────────────────────────
+
+export type TenderSort = 'ending' | 'newest' | 'oldest' | 'budget-high' | 'budget-low';
+export const SORT_LABELS: Record<TenderSort, string> = {
+  ending: 'Ending soonest', newest: 'Newest first', oldest: 'Oldest first',
+  'budget-high': 'Budget: high to low', 'budget-low': 'Budget: low to high',
+};
+
+/** A sorted copy. Tenders without a stated budget go last in either budget order. */
+export function sortTenders<T extends Tender>(list: T[], sort: TenderSort): T[] {
+  const time = (s: string | null) => (s ? new Date(s).getTime() : 0);
+  const budget = (t: Tender) => t.budgetMax ?? t.budgetMin;
+  const out = [...list];
+  out.sort((a, b) => {
+    switch (sort) {
+      case 'newest': return time(b.postedAt) - time(a.postedAt);
+      case 'oldest': return time(a.postedAt) - time(b.postedAt);
+      case 'budget-high':
+      case 'budget-low': {
+        const x = budget(a), y = budget(b);
+        if (x === null && y === null) return 0;
+        if (x === null) return 1;
+        if (y === null) return -1;
+        return sort === 'budget-high' ? y - x : x - y;
+      }
+      // 'ending': open tenders soonest deadline first; closed ones most
+      // recently closed first (oldest-closed-first is never what anyone wants).
+      default:
+        if (a.accepting !== b.accepting) return a.accepting ? -1 : 1;
+        return a.accepting ? time(a.deadlineAt) - time(b.deadlineAt) : time(b.deadlineAt) - time(a.deadlineAt);
+    }
+  });
+  return out;
 }
 
 /** The categories present in a list, for the filter dropdown. */

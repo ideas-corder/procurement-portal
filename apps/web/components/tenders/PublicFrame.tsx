@@ -5,15 +5,18 @@ import { useSession } from '../../lib/session';
 /** Where suppliers register: the public onboarding app. */
 export const ONBOARDING_URL = (process.env.NEXT_PUBLIC_ONBOARDING_URL || 'http://localhost:33004').replace(/\/+$/, '');
 
-/** Chrome for the public tender pages: a light top bar, no sidebar, no login needed. */
-export default function PublicFrame({ children }: { children: ReactNode }) {
+/**
+ * Chrome for the public tender pages: a solid navy top bar, a tinted page
+ * background, full width (redesign 2026-12-11). No sidebar, no login needed.
+ */
+export default function PublicFrame({ children, bleed = false }: { children: ReactNode; bleed?: boolean }) {
   const { session } = useSession();
   const isVendor = session?.user?.role === 'vendor';
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--bg)' }}>
-      <div className="tp-topbar">
+    <div className="pb-page">
+      <div className="tp-topbar pb-topbar">
         <Link href="/open-tenders" className="tp-brand">
-          <span className="brand-logo" style={{ width: 30, height: 30, fontSize: 14 }}>P</span>
+          <span className="pb-logo">P</span>
           PakBoxes Tenders
         </Link>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -29,7 +32,8 @@ export default function PublicFrame({ children }: { children: ReactNode }) {
           )}
         </div>
       </div>
-      <div className="tp-public-wrap">{children}</div>
+      {/* bleed: the page draws its own full-width bands (the board); otherwise padded content. */}
+      <div className={bleed ? 'pb-bleed' : 'tp-public-wrap'}>{children}</div>
     </div>
   );
 }
