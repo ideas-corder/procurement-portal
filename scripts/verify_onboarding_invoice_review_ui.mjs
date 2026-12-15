@@ -216,6 +216,31 @@ check(/uploaded again/.test(await vp.textContent('[data-inv-ok]')), 'uploaded ag
 await vp.waitForSelector(`[data-inv-row="${NO_R}"] [data-inv-status="Submitted"]`, { timeout: 15000 });
 check((await vp.textContent(`[data-inv-row="${NO_R}"]`)).includes('2,000.00'), 'row is back under review with the new amount');
 
+// ── 5. a rejected applicant checks its status later ────────────────────────
+console.log('== 5. status check ==');
+const RJ_EMAIL = `rejected${run}@example.test`;
+const rj = await applyVendor(API, { body: { legalName: `Rejected Co ${run}`, ntn: `${run}-RJ`, contactEmail: RJ_EMAIL, categories: ['IT_HARDWARE'] } });
+const RJ_REF = rj.data?.reference;
+const rjApp = (await call('/vendors/applications', { token: procS.token })).data.applications.find((a) => a.reference === RJ_REF);
+const REASON = 'NTN certificate is not readable. Please upload a clear copy.';
+await call(`/vendors/applications/${rjApp.id}/reject`, { method: 'POST', token: procS.token, body: { reason: REASON } });
+const sp2 = await (await browser.newContext({ viewport: { width: 1280, height: 1100 } })).newPage(); watch(sp2);
+await sp2.goto(ONB, { waitUntil: 'networkidle' });
+await sp2.waitForSelector('[data-status-card]', { timeout: 30000 });
+check(true, 'status check box is on the form page');
+await sp2.fill('[data-status-ref]', RJ_REF);
+await sp2.fill('[data-status-email]', 'someone.else@example.test');
+await sp2.click('[data-status-check]');
+await sp2.waitForSelector('[data-status-error]', { timeout: 15000 });
+check(/No application matches/.test(await sp2.textContent('[data-status-error]')), 'wrong email: nothing is shown');
+await sp2.fill('[data-status-ref]', RJ_REF.toLowerCase());
+await sp2.fill('[data-status-email]', RJ_EMAIL);
+await sp2.click('[data-status-check]');
+await sp2.waitForSelector('[data-status-result]', { timeout: 15000 });
+check(await sp2.getAttribute('[data-status-state]', 'data-status-state') === 'Rejected', 'status shows Rejected');
+check((await sp2.textContent('[data-status-note]')).includes(REASON), 'and the reason procurement wrote');
+await sp2.screenshot({ path: `${SHOTS}/o11-status.png`, fullPage: true });
+
 check(errors.length === 0, 'no page errors', errors.slice(0, 3));
 await browser.close();
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILURES'}  pass=${pass} fail=${fail}`);

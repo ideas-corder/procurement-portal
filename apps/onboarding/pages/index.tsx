@@ -238,6 +238,41 @@ export default function VendorOnboarding() {
     }
   }
 
+  // "Check application status" — any time later, with the reference and the
+  // email the company applied with (both needed; see OnboardingService.status).
+  const [sRef, setSRef] = useState('');
+  const [sEmail, setSEmail] = useState('');
+  const [sRes, setSRes] = useState<Status | null>(null);
+  const [sErr, setSErr] = useState<string | null>(null);
+  const [sBusy, setSBusy] = useState(false);
+  async function findStatus(e: React.FormEvent) {
+    e.preventDefault();
+    setSErr(null); setSRes(null);
+    const ref = sRef.trim().toUpperCase();
+    const mail = sEmail.trim();
+    if (!ref || !mail) { setSErr('Enter your application reference and email.'); return; }
+    setSBusy(true);
+    try {
+      const res = await fetch(`${BASE}/onboarding/applications/${encodeURIComponent(ref)}?email=${encodeURIComponent(mail)}`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = Array.isArray(data?.message) ? data.message.join(', ') : data?.message;
+        setSErr(msg || `HTTP ${res.status}`);
+        return;
+      }
+      setSRes(data as Status);
+    } catch (e2: any) {
+      setSErr(e2?.message || 'Network error.');
+    } finally {
+      setSBusy(false);
+    }
+  }
+  const fmtWhen = (v: string | null) =>
+    v ? new Date(v).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+  const STATE_LABEL: Record<string, string> = {
+    Submitted: 'Under review', Under_Review: 'Under review', Approved: 'Approved', Rejected: 'Rejected',
+  };
+
   const required = (k: string) => cfg?.fields.find((f) => f.key === k)?.required;
   const labelFor = (k: string, fallback: string) =>
     cfg?.fields.find((f) => f.key === k)?.label ?? fallback;
@@ -440,6 +475,60 @@ export default function VendorOnboarding() {
             )}
           </div>
         </div>
+
+        {!done && (
+          <div className="card" style={{ marginTop: 18 }} data-status-card="">
+            <div className="card-b">
+              <div className="status-title">Already applied? Check your application status</div>
+              <form onSubmit={findStatus} noValidate>
+                <table className="xl-form">
+                  <tbody>
+                    <tr>
+                      <th>Application reference</th>
+                      <td><input type="text" value={sRef} maxLength={30} placeholder="ONB-2026-00001"
+                        onChange={(e) => setSRef(e.target.value)} data-status-ref="" /></td>
+                    </tr>
+                    <tr>
+                      <th>Email you applied with</th>
+                      <td><input type="email" value={sEmail} maxLength={200} placeholder="name@company.com"
+                        onChange={(e) => setSEmail(e.target.value)} data-status-email="" /></td>
+                    </tr>
+                  </tbody>
+                </table>
+                <button className="btn" type="submit" style={{ marginTop: 10 }} disabled={sBusy} data-status-check="">
+                  {sBusy ? 'Checking…' : 'Check status'}
+                </button>
+              </form>
+              {sErr && <div className="alert error" style={{ marginTop: 12 }} data-status-error="">{sErr}</div>}
+              {sRes && (
+                <table className="xl-sheet" style={{ marginTop: 12 }} data-status-result="">
+                  <thead>
+                    <tr><th>Reference</th><th>Status</th><th>Submitted</th><th>Decided</th><th>Reason / note</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="mono" style={{ whiteSpace: 'nowrap' }}>{sRes.reference}</td>
+                      <td><span className={`st st-${sRes.state}`} data-status-state={sRes.state}>{STATE_LABEL[sRes.state] ?? sRes.state}</span></td>
+                      <td>{fmtWhen(sRes.submittedAt)}</td>
+                      <td>{fmtWhen(sRes.reviewedAt)}</td>
+                      <td data-status-note="">{sRes.decisionNote ?? ''}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              )}
+              {sRes?.state === 'Rejected' && (
+                <div className="text-sm text-mute" style={{ marginTop: 8 }}>
+                  You can fix the reason above and apply again with the form.
+                </div>
+              )}
+              {sRes?.state === 'Approved' && (
+                <div className="text-sm text-mute" style={{ marginTop: 8 }}>
+                  Your supplier login has been created. Use the set-password link Procurement sent you.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
