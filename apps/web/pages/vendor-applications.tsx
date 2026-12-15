@@ -224,7 +224,7 @@ export default function VendorApplications() {
                       <td className="text-sm">{fmt(a.submitted_at)}</td>
                       <td>
                         <span className={`pill ${STATE_PILL[a.state] ?? ''}`}>{a.state.replace('_', ' ')}</span>
-                        {a.decision_note && <div className="text-sm text-mute">{a.decision_note}</div>}
+                        {a.decision_note && <div className="text-sm text-mute" style={{ whiteSpace: 'pre-line' }}>{a.decision_note}</div>}
                       </td>
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         {PENDING.includes(a.state) && (

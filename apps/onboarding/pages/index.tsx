@@ -511,7 +511,7 @@ export default function VendorOnboarding() {
                       <td><span className={`st st-${sRes.state}`} data-status-state={sRes.state}>{STATE_LABEL[sRes.state] ?? sRes.state}</span></td>
                       <td>{fmtWhen(sRes.submittedAt)}</td>
                       <td>{fmtWhen(sRes.reviewedAt)}</td>
-                      <td data-status-note="">{sRes.decisionNote ?? ''}</td>
+                      <td data-status-note="" style={{ whiteSpace: 'pre-line' }}>{sRes.decisionNote ?? ''}</td>
                     </tr>
                   </tbody>
                 </table>
