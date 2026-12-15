@@ -131,3 +131,38 @@ svg.icon.sm{width:14px;height:14px}
   padding:12px 14px;background:var(--surface-2);font-size:13px;
 }
 .lookup-result .state{font-weight:700;text-transform:capitalize}
+
+/* ── Excel-style form (user rule: every screen is a grid) ────────────────── */
+.xl-form{width:100%;border-collapse:collapse;font-size:13px}
+.xl-form th{width:190px;text-align:left;vertical-align:top;background:#F1F5F9;font-size:11px;font-weight:700;
+  text-transform:uppercase;letter-spacing:.04em;color:var(--text-2);padding:11px 10px;border:1px solid var(--line)}
+.xl-form th .req{color:var(--danger);margin-left:2px}
+.xl-form td{border:1px solid var(--line);padding:6px 8px;vertical-align:top}
+.xl-form td > input[type="text"],.xl-form td > input[type="email"],.xl-form td input[data-onb]{background:#FFFBEB}
+.xl-form tr.bad td > input,.xl-form tr.bad .msel-btn{border-color:var(--danger);background:#FEF2F2}
+.xl-err{color:var(--danger);font-size:12px;margin-top:4px}
+.xl-sheet{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+.xl-sheet th{background:#F1F5F9;font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-2);
+  padding:6px 8px;border:1px solid var(--line);text-align:left}
+.xl-sheet td{border:1px solid var(--line);padding:5px 8px}
+.xl-sheet .num{text-align:right;white-space:nowrap}
+.xl-sheet .rn{width:36px;text-align:center;color:var(--text-mute);background:#F8FAFC}
+.xl-sheet tr.bad td{background:#FEF2F2}
+.link-btn{color:var(--danger);font-size:12px;text-decoration:underline}
+.doc-row{display:flex;gap:10px;align-items:center}
+
+/* multi-select with search */
+.msel{position:relative}
+.msel-btn{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;
+  border:1px solid var(--input-border);border-radius:var(--input-radius);padding:9px 12px;font-size:13px;background:#FFFBEB}
+.msel-btn span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.msel-caret{color:var(--text-mute)}
+.msel-pop{position:absolute;z-index:20;left:0;right:0;top:calc(100% + 4px);background:#fff;border:1px solid var(--line);
+  border-radius:var(--input-radius);box-shadow:var(--shadow-lg);padding:8px}
+.msel-search{margin-bottom:6px}
+.msel-list{max-height:220px;overflow-y:auto;border-top:1px solid var(--line-soft)}
+.msel-item{display:flex;align-items:center;gap:8px;padding:7px 6px;cursor:pointer;border-bottom:1px solid var(--line-soft)}
+.msel-item:hover{background:var(--accent-soft)}
+.msel-item input{width:15px;height:15px}
+.msel-other{font-weight:600}
+.msel-none{padding:8px 6px;color:var(--text-mute);font-size:12px}

@@ -6,6 +6,7 @@
 //
 // Each run creates two real suppliers (vendors cannot be deleted by design).
 
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -46,7 +47,7 @@ const run = Date.now() % 1e7;
 // suppliers
 async function newSupplier(tag) {
   const email = `${tag.toLowerCase()}${run}@example.test`;
-  const sub = await api('/onboarding/applications', { method: 'POST', body: {
+  const sub = await applyVendor(API, { method: 'POST', body: {
     legalName: `${tag} Tech ${run}`, ntn: `${run}-${tag.charCodeAt(0)}${tag.length}`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
   const app = (await api('/vendors/applications', { token: procurement })).data.applications.find(a => a.reference === sub.data.reference);
   const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: procurement, body: {} });

@@ -213,6 +213,8 @@ export const SCREENS: ScreenDef[] = [
  */
 export const PERMISSIONS = {
   view_invoices: 'procurement,finance,cfo,audit',
+  // Accept or reject a supplier invoice (audit only reads).
+  review_invoices: 'procurement,finance,cfo',
 } as const;
 
 export type Permission = keyof typeof PERMISSIONS;

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { OnboardingController } from './onboarding.controller';
 import { OnboardingService } from './onboarding.service';
+import { AttachmentsModule } from '../attachments/attachments.module';
 
 /**
  * Wave 4 step 3. No AuthModule import, unlike every other module: this is the
@@ -10,6 +11,7 @@ import { OnboardingService } from './onboarding.service';
  * only a subset of the row.
  */
 @Module({
+  imports: [AttachmentsModule],
   controllers: [OnboardingController],
   providers: [OnboardingService],
   exports: [OnboardingService],

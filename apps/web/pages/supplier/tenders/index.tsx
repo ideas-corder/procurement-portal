@@ -10,6 +10,8 @@ import { useRouter } from 'next/router';
 import Shell from '../../../components/Shell';
 import { api } from '../../../lib/api';
 import { useSession } from '../../../lib/session';
+import Link from 'next/link';
+import { type Invoice, INV_STATUS_PILL, invStatusLabel, fmtAmount, fmtDate } from '../../../components/invoices';
 import {
   type Tender, TenderCard, StatTile, EmptyState, FilterBar, EMPTY_FILTER, applyFilter, categoriesOf,
   StatusBadge, money, HeroArt, LayoutSwitch, TenderTable, useLayout, useSaved, type TenderFilter,
@@ -41,6 +43,7 @@ export default function SupplierTenders() {
   const tab: 'browse' | 'mine' = router.query.tab === 'mine' || router.query.tab === 'browse'
     ? router.query.tab : savedTab === 'mine' ? 'mine' : 'browse';
   const [layout, setLayout] = useLayout();
+  const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const setTab = (k: 'browse' | 'mine') => {
     setSavedTab(k);
     const query: Record<string, string> = { tab: k, layout };
@@ -50,6 +53,10 @@ export default function SupplierTenders() {
   useEffect(() => {
     if (!ready) return;
     if (!session) { router.replace('/?next=%2Fsupplier%2Ftenders'); return; }
+    // Invoice decisions from the company (accepted / rejected), on their own so
+    // a failure here never hides the tenders.
+    api.get<{ invoices: Invoice[] }>('/supplier/invoices')
+      .then(r => setInvoices(r.data.invoices)).catch(() => setInvoices([]));
     Promise.all([
       api.get<{ tenders: Tender[] }>('/public/tenders?status=all'),
       api.get<Mine>('/supplier/tenders'),
@@ -104,6 +111,35 @@ export default function SupplierTenders() {
         </div>
         <div style={{ width: 200 }}><HeroArt /></div>
       </section>
+
+      {invoiceUpdates(invoices).length > 0 && (
+        <div className="card" style={{ marginBottom: 14 }} data-inv-updates="">
+          <div className="card-h">
+            <h3>Invoice updates</h3>
+            <Link href="/supplier/invoices" className="btn sm ghost">My invoices</Link>
+          </div>
+          <div className="card-b" style={{ padding: 0 }}>
+            <table className="xl-sheet">
+              <thead>
+                <tr><th>Invoice number</th><th>PO number</th><th className="num">Amount</th><th>Status</th><th>Note</th><th>Date</th><th></th></tr>
+              </thead>
+              <tbody>
+                {invoiceUpdates(invoices).map(i => (
+                  <tr key={i.id} data-inv-update={i.invoiceNumber}>
+                    <td><b>{i.invoiceNumber}</b></td>
+                    <td className="mono">{i.poNumber}</td>
+                    <td className="num">{fmtAmount(i.amount, i.currency)}</td>
+                    <td><span className={`pill ${INV_STATUS_PILL[i.status ?? ''] ?? ''}`}>{invStatusLabel(i.status)}</span></td>
+                    <td className="text-sm" style={{ whiteSpace: 'normal' }}>{i.reviewNote ?? ''}</td>
+                    <td className="text-sm">{i.reviewedAt ? fmtDate(i.reviewedAt) : ''}</td>
+                    <td>{i.status === 'Rejected' && <Link href="/supplier/invoices" className="btn sm primary">Fix &amp; upload again</Link>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="tp-stats">
         <StatTile icon="inbox" tone={['#DCFCE7', '#15803D']} n={mine ? browse.length : '–'} label="Open for you" active={tab === 'browse'} onClick={() => setTab('browse')} testId="browse" />
@@ -173,4 +209,13 @@ export default function SupplierTenders() {
       ))}
     </Shell>
   );
+}
+
+/** Accepted / rejected invoices, newest decision first; rejected ones (action needed) on top. */
+function invoiceUpdates(list: Invoice[] | null): Invoice[] {
+  return (list ?? [])
+    .filter(i => i.status === 'Accepted' || i.status === 'Rejected')
+    .sort((a, b) => (a.status === b.status ? 0 : a.status === 'Rejected' ? -1 : 1)
+      || String(b.reviewedAt ?? '').localeCompare(String(a.reviewedAt ?? '')))
+    .slice(0, 8);
 }

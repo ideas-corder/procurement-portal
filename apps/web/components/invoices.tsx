@@ -10,7 +10,12 @@ export type Invoice = {
   createdAt: string; fileName: string | null; fileSize: number | null;
   hasPoPdf?: boolean; poFileName?: string | null; poFileSize?: number | null;
   supplier?: string; supplierCode?: string;
+  status?: 'Submitted' | 'Accepted' | 'Rejected';
+  reviewNote?: string | null; reviewedAt?: string | null; updatedAt?: string | null;
 };
+
+export const INV_STATUS_PILL: Record<string, string> = { Submitted: 'warn', Accepted: 'success', Rejected: 'danger' };
+export const invStatusLabel = (s?: string) => (s === 'Submitted' || !s ? 'Under review' : s);
 
 export const PO_RE = /^PO-\d{9}$/;
 export const INVOICE_NO_RE = /^[A-Za-z0-9][A-Za-z0-9/_. -]{0,49}$/;
@@ -35,6 +40,7 @@ export function PdfPane({ files, height = 520 }: { files: PdfSource[]; height?: 
   const [url, setUrl] = useState<string | null>(null);
   const [blob, setBlob] = useState<{ blob: Blob; name: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [isImage, setIsImage] = useState(false);
 
   useEffect(() => {
     if (!cur) { setUrl(null); setBlob(null); return; }
@@ -43,8 +49,10 @@ export function PdfPane({ files, height = 520 }: { files: PdfSource[]; height?: 
     setErr(null); setUrl(null);
     const show = (b: Blob, name: string) => {
       if (gone) return;
-      made = URL.createObjectURL(b.type === 'application/pdf' ? b : new Blob([b], { type: 'application/pdf' }));
-      setUrl(made); setBlob({ blob: b, name });
+      // Images (JPG / PNG, e.g. onboarding documents) show as a picture.
+      const img = /^image\/(png|jpeg)$/.test(b.type) || /\.(png|jpe?g)$/i.test(name);
+      made = URL.createObjectURL(img ? b : b.type === 'application/pdf' ? b : new Blob([b], { type: 'application/pdf' }));
+      setIsImage(img); setUrl(made); setBlob({ blob: b, name });
     };
     if (cur.file) show(cur.file, cur.file.name);
     else if (cur.path) fetchFileBlob(cur.path, cur.name ?? 'document.pdf').then(r => show(r.blob, r.name)).catch(e => { if (!gone) setErr(e.message); });
@@ -65,6 +73,11 @@ export function PdfPane({ files, height = 520 }: { files: PdfSource[]; height?: 
         {blob && <button type="button" className="btn sm ghost" onClick={() => saveBlob(blob.blob, blob.name)} data-pdf-download="">Download</button>}
       </div>
       {err ? <div className="alert danger" style={{ margin: 12 }}>{err}</div>
+        : url && isImage ? (
+          <div style={{ height, overflow: 'auto', textAlign: 'center', background: '#F8FAFC' }}>
+            <img src={url} alt={cur.label} style={{ maxWidth: '100%' }} data-pdf-image={cur.key} />
+          </div>
+        )
         : url ? <iframe src={url} title={cur.label} style={{ width: '100%', height, border: 0, display: 'block' }} data-pdf-frame={cur.key} />
         : <div className="pdf-empty" style={{ height }}>Loading…</div>}
     </div>
@@ -103,9 +116,14 @@ export function InvoicePdfModal({ inv, base, which, onClose }: {
   );
 }
 
-export function InvoiceTable({ rows, base, showSupplier = false }: {
+export function InvoiceTable({ rows, base, showSupplier = false, onReview, onFix }: {
   rows: Invoice[]; base: '/supplier/invoices' | '/invoices'; showSupplier?: boolean;
+  /** Staff who may accept / reject: shows the buttons on invoices under review. */
+  onReview?: (inv: Invoice, decision: 'accept' | 'reject') => void;
+  /** Supplier: fix a rejected invoice and upload it again. */
+  onFix?: (inv: Invoice) => void;
 }) {
+  const hasAction = Boolean(onReview || onFix);
   const [open, setOpen] = useState<{ inv: Invoice; which: 'invoice' | 'po' } | null>(null);
   const total = rows.reduce((s, i) => s + Number(i.amount), 0);
   const cur = rows[0]?.currency ?? 'PKR';
@@ -122,6 +140,9 @@ export function InvoiceTable({ rows, base, showSupplier = false }: {
             <th>Uploaded</th>
             <th>Invoice PDF</th>
             <th>PO PDF</th>
+            <th>Status</th>
+            <th>Note</th>
+            {hasAction && <th></th>}
           </tr>
         </thead>
         <tbody>
@@ -129,7 +150,7 @@ export function InvoiceTable({ rows, base, showSupplier = false }: {
             <tr key={i.id} data-inv-row={i.invoiceNumber}>
               <td className="rn">{n + 1}</td>
               {showSupplier && <td>{i.supplier}{i.supplierCode ? <span className="text-sm text-mute"> · {i.supplierCode}</span> : null}</td>}
-              <td className="mono">{i.poNumber}</td>
+              <td className="mono" style={{ whiteSpace: 'nowrap' }}>{i.poNumber}</td>
               <td>{i.invoiceNumber}</td>
               <td className="num"><b>{fmtAmount(i.amount, i.currency)}</b></td>
               <td className="text-sm">{fmtDate(i.createdAt)}</td>
@@ -143,6 +164,21 @@ export function InvoiceTable({ rows, base, showSupplier = false }: {
                   ? <button type="button" className="btn sm ghost" data-inv-po-pdf="" onClick={() => setOpen({ inv: i, which: 'po' })}>View</button>
                   : <span className="text-sm text-mute">—</span>}
               </td>
+              <td><span className={`pill ${INV_STATUS_PILL[i.status ?? 'Submitted'] ?? ''}`} data-inv-status={i.status ?? 'Submitted'}>{invStatusLabel(i.status)}</span></td>
+              <td className="text-sm" style={{ maxWidth: 280, whiteSpace: 'normal' }} data-inv-note="">{i.reviewNote ?? ''}</td>
+              {hasAction && (
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  {onReview && (i.status ?? 'Submitted') === 'Submitted' && (
+                    <>
+                      <button type="button" className="btn sm success" onClick={() => onReview(i, 'accept')} data-inv-accept={i.invoiceNumber}>Accept</button>{' '}
+                      <button type="button" className="btn sm danger" onClick={() => onReview(i, 'reject')} data-inv-reject={i.invoiceNumber}>Reject</button>
+                    </>
+                  )}
+                  {onFix && i.status === 'Rejected' && (
+                    <button type="button" className="btn sm primary" onClick={() => onFix(i)} data-inv-fix={i.invoiceNumber}>Fix &amp; upload again</button>
+                  )}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
@@ -150,7 +186,7 @@ export function InvoiceTable({ rows, base, showSupplier = false }: {
           <tr>
             <td colSpan={showSupplier ? 4 : 3}>Total · {rows.length} invoice{rows.length === 1 ? '' : 's'}</td>
             <td className="num" data-inv-total="">{fmtAmount(total, cur)}</td>
-            <td colSpan={3}></td>
+            <td colSpan={hasAction ? 6 : 5}></td>
           </tr>
         </tfoot>
       </table>

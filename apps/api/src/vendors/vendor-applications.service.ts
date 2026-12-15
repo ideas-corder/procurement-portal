@@ -45,7 +45,7 @@ export class VendorApplicationsService {
 
   private async load(id: string, ctx: any) {
     const r = await this.db.query<any>(
-      `SELECT id, reference, legal_name, ntn, contact_name, contact_email, categories, state
+      `SELECT id, reference, legal_name, ntn, contact_name, contact_email, contact_phone, categories, state
          FROM core.vendor_applications WHERE id = $1::uuid`,
       [id],
       ctx,
@@ -62,7 +62,7 @@ export class VendorApplicationsService {
   async approve(
     id: string,
     user: { id: string; role: string; costCenterIds: string[] },
-    body: { contactEmail?: string; categories?: string[]; note?: string },
+    body: { contactEmail?: string; note?: string },
   ) {
     this.assertCanDecide(user.role);
     const ctx = { userId: user.id, role: user.role, costCenterIds: user.costCenterIds, bypassRls: true };
@@ -99,14 +99,13 @@ export class VendorApplicationsService {
       );
     }
 
-    const requested = (Array.isArray(body?.categories) && body.categories.length
-      ? body.categories
-      : String(app.categories ?? '').split(','))
+    // The applicant's own categories, as submitted. Approval does not change them.
+    const requested = String(app.categories ?? '').split(',')
       .map((c) => String(c).trim()).filter(Boolean);
     if (requested.length === 0) {
       throw new BadRequestException(
-        `Application ${app.reference} names no category. Pass categories to approve it: ` +
-        'a vendor with no category is never offered an RFQ or a tender.',
+        `Application ${app.reference} names no category, so it cannot be approved: ` +
+        'a vendor with no category is never offered an RFQ or a tender. Reject it and ask the company to apply again.',
       );
     }
     const known = await this.db.query<any>(
@@ -126,10 +125,10 @@ export class VendorApplicationsService {
          (vendor_code, legal_name, ntn, contact_name, contact_email, contacts, state,
           created_by_user_id, approved_by_user_id, approved_at)
        VALUES (core.fn_next_vendor_code(), $1, $2, $3, $4,
-               jsonb_build_array(jsonb_build_object('name', $3::text, 'email', $4::text)),
+               jsonb_build_array(jsonb_strip_nulls(jsonb_build_object('name', $3::text, 'email', $4::text, 'phone', $6::text))),
                'Approved', $5::uuid, $5::uuid, now())
        RETURNING id, vendor_code, legal_name, state`,
-      [app.legal_name, app.ntn, app.contact_name ?? null, email, user.id],
+      [app.legal_name, app.ntn, app.contact_name ?? null, email, user.id, app.contact_phone ?? null],
       ctx,
     );
     const vendor = v.rows[0];

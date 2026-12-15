@@ -99,7 +99,7 @@ export type ApiError = Error & {
 export async function uploadFile(
   path: string,
   file: File,
-  opts: { fileName?: string; contentType?: string; kind?: 'image'; headers?: Record<string, string> } = {},
+  opts: { fileName?: string; contentType?: string; kind?: 'image'; headers?: Record<string, string>; method?: 'POST' | 'PUT' } = {},
 ): Promise<any> {
   const headers: Record<string, string> = {
     'x-file-name': opts.fileName || file.name || 'upload.bin',
@@ -114,7 +114,7 @@ export async function uploadFile(
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(`${BASE}${path}`, { method: 'POST', headers, body: file, signal: ac.signal });
+    res = await fetch(`${BASE}${path}`, { method: opts.method ?? 'POST', headers, body: file, signal: ac.signal });
   } catch (e: any) {
     if (e?.name === 'AbortError') {
       throw new Error(

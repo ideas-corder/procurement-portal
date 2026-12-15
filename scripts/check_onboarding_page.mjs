@@ -5,6 +5,7 @@
 // shell is the part that ships as static markup: the prototype's copy, the field
 // labels, and — the thing that actually matters — the prototype's DEMO VALUES
 // and its Math.random() reference, which must be absent.
+import { applyVendor } from './lib/onboard.mjs';
 import { execFileSync } from 'child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -142,18 +143,17 @@ ok(css.includes('.ref-value'), 'the reference panel is styled, not raw');
 console.log('\n=== the page depends on the step-3 API, and it is reachable ===');
 const cfg = await (await fetch(API + '/onboarding/form')).json();
 ok(cfg.title === 'Vendor Onboarding', 'the API serves the same title the page falls back to');
-ok(cfg.fields.filter((f) => f.required).map((f) => f.key).join(',') === 'legalName,ntn',
+ok(cfg.fields.filter((f) => f.required).map((f) => f.key).join(',') === 'legalName,ntn,contactEmail,contactPhone,categories,documents',
   'and the required set the page marks with a red asterisk', cfg.fields);
-ok(cfg.categoryOptions.length === 9, 'the 9 real categories reach the select', cfg.categoryOptions.length);
+ok(cfg.categoryOptions.length === 8 && cfg.otherCode === 'OTHER', 'the 8 real categories reach the list, Other as its own tick box', cfg.categoryOptions.length);
 ok(!cfg.categoryOptions.some((o) => o.id === 'Office equipment'),
   'the prototype\'s unrecognised "Office equipment" is not offered');
 
 console.log('\n--- end to end: submit through the API the page calls, then look up ---');
 const email = `step5-${Date.now()}@example.test`;
-const sub = await (await fetch(API + '/onboarding/applications', {
-  method: 'POST', headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ legalName: 'Step Five Co', ntn: `5${Date.now() % 10000000}-5`, contactEmail: email, categories: 'IT_HARDWARE' }),
-})).json();
+const sub = (await applyVendor(API, {
+  body: { legalName: 'Step Five Co', ntn: `5${Date.now() % 10000000}-5`, contactEmail: email, categories: 'IT_HARDWARE' },
+})).data;
 ok(/^ONB-\d{4}-\d{5}$/.test(sub.reference), 'the page would show a real reference', sub.reference);
 
 const st = await (await fetch(`${API}/onboarding/applications/${sub.reference}?email=${encodeURIComponent(email)}`)).json();

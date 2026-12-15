@@ -1,4 +1,4 @@
-import { Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 import { SupplierGuard } from '../supplier/supplier.guard';
 import type { AuthenticatedUser } from '../auth/auth.service';
@@ -54,6 +54,21 @@ export class SupplierInvoicesController {
     });
   }
 
+  /** PUT /supplier/invoices/:id — upload a REJECTED invoice again (same body and headers as POST). */
+  @Put(':id')
+  reupload(
+    @Param('id', new ParseUUIDPipe()) id: string, @Req() req: any,
+    @Headers('x-file-name') fileName: string, @Headers('content-type') contentType: string,
+    @Headers('x-po-number') po: string, @Headers('x-invoice-number') invoiceNumber: string,
+    @Headers('x-invoice-amount') amount: string,
+    @Headers('x-invoice-bytes') invoiceBytes: string, @Headers('x-po-file-name') poFileName: string,
+  ) {
+    return this.svc.upload(u(req), req, {
+      fileName: safeDecode(fileName), contentType, po, invoiceNumber, amount,
+      invoiceBytes, poFileName: safeDecode(poFileName),
+    }, id);
+  }
+
   @Get(':id/pdf')
   async pdf(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any, @Res() res: any, @Query('which') which?: string) {
     sendPdf(res, await this.svc.myPdf(u(req), id, which));
@@ -72,5 +87,17 @@ export class InvoicesController {
   @Get(':id/pdf')
   async pdf(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any, @Res() res: any, @Query('which') which?: string) {
     sendPdf(res, await this.svc.staffPdf(u(req), id, which));
+  }
+
+  /** POST /invoices/:id/accept — body: { note? } */
+  @Post(':id/accept')
+  accept(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any, @Body() body: { note?: string }) {
+    return this.svc.review(u(req), id, 'accept', body?.note);
+  }
+
+  /** POST /invoices/:id/reject — body: { note } (required) */
+  @Post(':id/reject')
+  reject(@Param('id', new ParseUUIDPipe()) id: string, @Req() req: any, @Body() body: { note?: string }) {
+    return this.svc.review(u(req), id, 'reject', body?.note);
   }
 }

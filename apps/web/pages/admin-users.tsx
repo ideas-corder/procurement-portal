@@ -5,6 +5,7 @@
 // person); there is no email yet. The link is shown once, works once, and any
 // older open link for that person stops working.
 
+import { copyText } from '../lib/clipboard';
 import { useCallback, useEffect, useState } from 'react';
 import Shell from '../components/Shell';
 import { api } from '../lib/api';
@@ -53,7 +54,7 @@ export default function AdminUsers() {
 
   const copy = async () => {
     if (!issued) return;
-    try { await navigator.clipboard.writeText(issued.url); setCopied(true); } catch { setCopied(false); }
+    setCopied(await copyText(issued.url));
   };
 
   const shown = (users ?? []).filter(u => !q || `${u.email} ${u.name} ${u.role}`.toLowerCase().includes(q.toLowerCase()));

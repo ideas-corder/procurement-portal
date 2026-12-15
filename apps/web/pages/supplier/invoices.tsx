@@ -34,6 +34,9 @@ export default function SupplierInvoices() {
   const [formErr, setFormErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const poFileRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  // A rejected invoice being fixed: the form fills with it and uploads over it.
+  const [fixing, setFixing] = useState<Invoice | null>(null);
   // Editing the form again clears the last upload's messages.
   const edit = <T,>(set: (v: T) => void) => (v: T) => { set(v); setOk(null); setServerWarn(null); setFormErr(null); };
 
@@ -52,7 +55,7 @@ export default function SupplierInvoices() {
     po: !poN ? 'Required' : !PO_RE.test(poN) ? 'Format: PO-000155563' : null,
     no: !no.trim() ? 'Required'
       : !INVOICE_NO_RE.test(no.trim()) ? 'Letters, digits and / - _ . only'
-      : list?.some(i => i.invoiceNumber.trim().toUpperCase() === no.trim().toUpperCase()) ? 'This invoice number is already used' : null,
+      : list?.some(i => i.id !== fixing?.id && i.invoiceNumber.trim().toUpperCase() === no.trim().toUpperCase()) ? 'This invoice number is already used' : null,
     amount: !amt ? 'Required' : !AMOUNT_RE.test(amt) || !(Number(amt) > 0) ? 'Enter an amount above 0' : null,
     file: !file ? 'Required'
       : !(file.type === 'application/pdf' && /\.pdf$/i.test(file.name)) ? 'PDF only' : null,
@@ -64,8 +67,20 @@ export default function SupplierInvoices() {
   // Same PO + same amount: warn, never block.
   const sameAmount = useMemo(() => {
     if (!list || errors.po || errors.amount) return null;
-    return list.find(i => i.poNumber === poN && Number(i.amount) === Number(amt)) ?? null;
-  }, [list, poN, amt, errors.po, errors.amount]);
+    return list.find(i => i.id !== fixing?.id && i.poNumber === poN && Number(i.amount) === Number(amt)) ?? null;
+  }, [list, poN, amt, errors.po, errors.amount, fixing]);
+
+  const resetForm = () => {
+    setPo(''); setNo(''); setAmount(''); setFile(null); setPoFile(null); setTouched(false); setFixing(null);
+    if (fileRef.current) fileRef.current.value = '';
+    if (poFileRef.current) poFileRef.current.value = '';
+  };
+  const startFix = (inv: Invoice) => {
+    resetForm();
+    setFixing(inv); setPo(inv.poNumber); setNo(inv.invoiceNumber); setAmount(inv.amount);
+    setOk(null); setServerWarn(null); setFormErr(null);
+    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const submit = async () => {
     setTouched(true); setOk(null); setServerWarn(null); setFormErr(null);
@@ -74,18 +89,17 @@ export default function SupplierInvoices() {
     try {
       // One request: the invoice PDF then the PO PDF; x-invoice-bytes splits them.
       const both = new File([file, poFile], file.name, { type: 'application/pdf' });
-      const r = await uploadFile('/supplier/invoices', both, {
+      const r = await uploadFile(fixing ? `/supplier/invoices/${fixing.id}` : '/supplier/invoices', both, {
+        method: fixing ? 'PUT' : 'POST',
         fileName: encodeURIComponent(file.name), contentType: 'application/pdf',
         headers: {
           'x-po-number': poN, 'x-invoice-number': no.trim(), 'x-invoice-amount': amt,
           'x-invoice-bytes': String(file.size), 'x-po-file-name': encodeURIComponent(poFile.name),
         },
       });
-      setOk(`Invoice ${r.invoiceNumber} uploaded.`);
+      setOk(fixing ? `Invoice ${r.invoiceNumber} uploaded again. It is under review.` : `Invoice ${r.invoiceNumber} uploaded.`);
       setServerWarn(r.duplicateAmountWarning ?? null);
-      setPo(''); setNo(''); setAmount(''); setFile(null); setPoFile(null); setTouched(false);
-      if (fileRef.current) fileRef.current.value = '';
-      if (poFileRef.current) poFileRef.current.value = '';
+      resetForm();
       await load();
     } catch (e: any) {
       setFormErr(e.message);
@@ -99,9 +113,19 @@ export default function SupplierInvoices() {
 
   return (
     <Shell title="My invoices" screenId="supplier-invoices">
-      <div className="card" style={{ marginBottom: 18 }} data-inv-form="">
+      <div className="card" style={{ marginBottom: 18 }} data-inv-form="" ref={formRef}>
         <div className="card-b">
-          <div className="lbl" style={{ fontWeight: 700, marginBottom: 10 }}>Upload invoice</div>
+          <div className="lbl" style={{ fontWeight: 700, marginBottom: 10 }}>
+            {fixing ? `Fix rejected invoice ${fixing.invoiceNumber}` : 'Upload invoice'}
+          </div>
+          {fixing && (
+            <div className="alert danger" style={{ marginBottom: 12 }} data-inv-fixing="">
+              <div>
+                <b>Rejected:</b> {fixing.reviewNote}
+                <div className="text-sm">Correct the details below and attach both PDFs again.</div>
+              </div>
+            </div>
+          )}
           <div className="xl-wrap" style={{ marginBottom: 12 }}>
             <table className="xl-sheet inv-entry">
               <thead>
@@ -163,9 +187,12 @@ export default function SupplierInvoices() {
           {ok && <div className="alert success" style={{ marginBottom: 12 }} data-inv-ok="">{ok}</div>}
           {serverWarn && <div className="alert warn" style={{ marginBottom: 12 }} data-inv-server-warn="">{serverWarn}</div>}
 
-          <button type="button" className="btn primary" disabled={busy} onClick={submit} data-inv-submit="">
-            {busy ? 'Uploading…' : 'Upload invoice'}
-          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn primary" disabled={busy} onClick={submit} data-inv-submit="">
+              {busy ? 'Uploading…' : fixing ? 'Upload again' : 'Upload invoice'}
+            </button>
+            {fixing && <button type="button" className="btn ghost" disabled={busy} onClick={resetForm} data-inv-fix-cancel="">Cancel</button>}
+          </div>
         </div>
       </div>
 
@@ -174,7 +201,7 @@ export default function SupplierInvoices() {
       {list && (list.length === 0 ? (
         <div className="tp-empty" data-inv-empty="">No invoices yet</div>
       ) : (
-        <InvoiceTable rows={list} base="/supplier/invoices" />
+        <InvoiceTable rows={list} base="/supplier/invoices" onFix={startFix} />
       ))}
     </Shell>
   );

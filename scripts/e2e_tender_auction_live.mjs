@@ -1,5 +1,6 @@
 // Live auction, step 2 probe: the polled live view (no names, lowest, my own total – never a rank).
 //   node scripts/e2e_tender_auction_live.mjs     (API on :33001)
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -19,7 +20,7 @@ const requester = await login('requester@pakboxes.pk');
 
 async function supplier(tag, cat = 'IT_HARDWARE') {
   const email = `${tag.toLowerCase()}live${run}@example.test`;
-  const sub = await api('/onboarding/applications', { method: 'POST', body: { legalName: `${tag} Live ${run}`, ntn: `${run}-${tag.charCodeAt(0)}5`, contactName: tag, contactEmail: email, categories: cat } });
+  const sub = await applyVendor(API, { method: 'POST', body: { legalName: `${tag} Live ${run}`, ntn: `${run}-${tag.charCodeAt(0)}5`, contactName: tag, contactEmail: email, categories: cat } });
   const app = (await api('/vendors/applications', { token: proc })).data.applications.find(a => a.reference === sub.data.reference);
   const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: proc, body: {} });
   await api('/auth/set-password', { method: 'POST', body: { token: ap.data.passwordLink.url.split('/').pop(), password: `${tag}Pw${run}x` } });

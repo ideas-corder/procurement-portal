@@ -7,6 +7,7 @@
 // Needs the `playwright` package (like the other verify_*_ui scripts). If the
 // installed browser build differs from the package's, point PW_CHROMIUM at a
 // chrome.exe.
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { tmpdir } from 'node:os';
@@ -28,9 +29,9 @@ async function call(path, { method = 'GET', token, body } = {}) {
 const run = Date.now() % 1e7;
 const EMAIL = `zara${run}@example.test`;
 const NAME = `Zara Supplies ${run}`;
-const a1 = await call('/onboarding/applications', { method: 'POST', body: {
+const a1 = await applyVendor(API, { method: 'POST', body: {
   legalName: NAME, ntn: `${run}-9`, contactName: 'Zara Ahmed', contactEmail: EMAIL, categories: 'IT_HARDWARE' } });
-const a2 = await call('/onboarding/applications', { method: 'POST', body: {
+const a2 = await applyVendor(API, { method: 'POST', body: {
   legalName: `Fake Co ${run}`, ntn: `${run}-8`, contactName: 'X', contactEmail: `fake${run}@example.test`, categories: 'IT_HARDWARE' } });
 const REF1 = a1.data?.reference, REF2 = a2.data?.reference;
 console.log(`applications ${REF1}, ${REF2}`);

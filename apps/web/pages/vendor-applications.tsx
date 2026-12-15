@@ -14,6 +14,8 @@ import Shell from '../components/Shell';
 import { api } from '../lib/api';
 import { useSession } from '../lib/session';
 import { roleAllowed } from '@procurement/roles';
+import { copyText } from '../lib/clipboard';
+import { PdfPane, fmtSize } from '../components/invoices';
 
 type Application = {
   id: string;
@@ -22,14 +24,17 @@ type Application = {
   ntn: string;
   contact_name: string | null;
   contact_email: string | null;
+  contact_phone: string | null;
   categories: string | null;
+  other_category: string | null;
+  category_list: Array<{ code: string; name: string }>;
+  documents: Array<{ id: string; name: string; size: number; mime: string }>;
   state: 'Submitted' | 'Under_Review' | 'Approved' | 'Rejected' | string;
   submitted_at: string;
   reviewed_at: string | null;
   decision_note: string | null;
   reviewed_by_email: string | null;
 };
-type Category = { code: string; name: string; active: boolean };
 type LinkInfo = { url: string; expiresAt: string; emailQueued: boolean };
 type Outcome = {
   kind: 'approved' | 'link';
@@ -51,26 +56,22 @@ export default function VendorApplications() {
   const allowed = roleAllowed(role, 'procurement,cs');
 
   const [apps, setApps] = useState<Application[] | null>(null);
-  const [cats, setCats] = useState<Category[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [showDecided, setShowDecided] = useState(false);
 
   const [approving, setApproving] = useState<Application | null>(null);
   const [rejecting, setRejecting] = useState<Application | null>(null);
-  const [form, setForm] = useState({ email: '', category: '', note: '', reason: '' });
+  const [form, setForm] = useState({ email: '', note: '', reason: '' });
   const [busy, setBusy] = useState(false);
   const [dlgErr, setDlgErr] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'yes' | 'no' | null>(null);
+  const [viewing, setViewing] = useState<Application | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [a, c] = await Promise.all([
-        api.get<{ applications: Application[] }>('/vendors/applications'),
-        api.get<{ items: Category[] }>('/vendors/categories'),
-      ]);
+      const a = await api.get<{ applications: Application[] }>('/vendors/applications');
       setApps(a.data.applications ?? []);
-      setCats((c.data.items ?? []).filter(x => x.active));
       setErr(null);
     } catch (e: any) {
       setErr(e.message);
@@ -81,12 +82,12 @@ export default function VendorApplications() {
 
   const openApprove = (a: Application) => {
     setDlgErr(null); setOutcome(null);
-    setForm({ email: a.contact_email ?? '', category: (a.categories ?? '').split(',')[0]?.trim() ?? '', note: '', reason: '' });
+    setForm({ email: a.contact_email ?? '', note: '', reason: '' });
     setApproving(a);
   };
   const openReject = (a: Application) => {
     setDlgErr(null); setOutcome(null);
-    setForm({ email: '', category: '', note: '', reason: '' });
+    setForm({ email: '', note: '', reason: '' });
     setRejecting(a);
   };
 
@@ -96,7 +97,6 @@ export default function VendorApplications() {
     try {
       const r = await api.post<any>(`/vendors/applications/${approving.id}/approve`, {
         contactEmail: form.email.trim() || undefined,
-        categories: form.category ? [form.category] : undefined,
         note: form.note.trim() || undefined,
       });
       setOutcome({
@@ -137,8 +137,10 @@ export default function VendorApplications() {
   }
 
   async function copy(text: string) {
-    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); }
-    catch { /* clipboard blocked: the link stays selectable on screen */ }
+    // Works on plain HTTP too (lib/clipboard.ts); if the browser still refuses,
+    // say so: the link stays on screen to copy by hand.
+    setCopied((await copyText(text)) ? 'yes' : 'no');
+    setTimeout(() => setCopied(null), 2500);
   }
 
   const pending = (apps ?? []).filter(a => PENDING.includes(a.state));
@@ -170,7 +172,9 @@ export default function VendorApplications() {
             </div>
             <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
               <input readOnly value={outcome.link.url} style={{ flex: 1 }} onFocus={e => e.currentTarget.select()} data-password-link="" />
-              <button className="btn sm" onClick={() => copy(outcome.link.url)}>{copied ? 'Copied' : 'Copy link'}</button>
+              <button className="btn sm" onClick={() => copy(outcome.link.url)} data-copy-link="">
+                {copied === 'yes' ? 'Copied ✓' : copied === 'no' ? 'Press Ctrl+C' : 'Copy link'}
+              </button>
             </div>
           </div>
         </div>
@@ -194,8 +198,8 @@ export default function VendorApplications() {
               <table className="t" data-applications="">
                 <thead>
                   <tr>
-                    <th>Reference</th><th>Company</th><th>NTN</th><th>Contact</th><th>Category</th>
-                    <th>Submitted</th><th>Status</th><th style={{ textAlign: 'right' }}></th>
+                    <th>Reference</th><th>Company</th><th>NTN</th><th>Contact</th><th>Phone</th><th>Categories</th>
+                    <th>Documents</th><th>Submitted</th><th>Status</th><th style={{ textAlign: 'right' }}></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -208,7 +212,15 @@ export default function VendorApplications() {
                         <div>{a.contact_name ?? '—'}</div>
                         <div className="text-sm text-mute">{a.contact_email ?? 'no email'}</div>
                       </td>
-                      <td>{a.categories ?? '—'}</td>
+                      <td className="mono">{a.contact_phone ?? '—'}</td>
+                      <td><CategoryChips a={a} /></td>
+                      <td>
+                        {a.documents.length > 0
+                          ? <button className="btn sm ghost" onClick={() => setViewing(a)} data-view-docs={a.reference}>
+                              View ({a.documents.length})
+                            </button>
+                          : <span className="text-mute">—</span>}
+                      </td>
                       <td className="text-sm">{fmt(a.submitted_at)}</td>
                       <td>
                         <span className={`pill ${STATE_PILL[a.state] ?? ''}`}>{a.state.replace('_', ' ')}</span>
@@ -258,7 +270,7 @@ export default function VendorApplications() {
               <>
                 <div className="alert info">
                   <div>
-                    Approving creates the vendor with a new vendor code, maps it to the category below and
+                    Approving creates the vendor with a new vendor code, maps it to the vendor's categories below and
                     creates its supplier login. You will get a one-time link for the supplier to set its password.
                   </div>
                 </div>
@@ -266,19 +278,16 @@ export default function VendorApplications() {
                   <span className="lbl">Supplier login email *</span>
                   <input type="email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} disabled={busy} />
                 </label>
-                <label className="field">
-                  <span className="lbl">Category *</span>
-                  <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} disabled={busy}>
-                    <option value="">Choose…</option>
-                    {cats.map(c => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
-                  </select>
-                </label>
+                <div className="field">
+                  <span className="lbl">Categories (chosen by the vendor)</span>
+                  <div data-approve-categories=""><CategoryChips a={approving} /></div>
+                </div>
                 <label className="field">
                   <span className="lbl">Note (optional)</span>
                   <input type="text" value={form.note} maxLength={500} onChange={e => setForm({ ...form, note: e.target.value })} disabled={busy} />
                 </label>
                 <div className="btn-row">
-                  <button className="btn success" onClick={approve} disabled={busy || !form.email.trim() || !form.category} data-confirm-approve="">
+                  <button className="btn success" onClick={approve} disabled={busy || !form.email.trim() || approving.category_list.length === 0} data-confirm-approve="">
                     {busy ? 'Approving…' : 'Approve and create login'}
                   </button>
                   <button className="btn ghost" onClick={() => setApproving(null)} disabled={busy}>Cancel</button>
@@ -301,6 +310,51 @@ export default function VendorApplications() {
           </div>
         </div>
       )}
+      {viewing && (
+        <div role="dialog" aria-modal="true" data-docs-viewer=""
+             style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.45)', display: 'flex',
+                      alignItems: 'center', justifyContent: 'center', zIndex: 60 }}
+             onClick={e => { if (e.target === e.currentTarget) setViewing(null); }}>
+          <div style={{ width: 960, maxWidth: '96vw', background: 'var(--surface)', borderRadius: 10,
+                        border: '1px solid var(--line)', padding: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <h3 style={{ margin: 0 }}>{viewing.reference} &middot; {viewing.legal_name} &middot; documents</h3>
+              <button className="btn sm ghost" onClick={() => setViewing(null)} data-docs-close="">Close</button>
+            </div>
+            <div className="xl-wrap" style={{ marginBottom: 10 }}>
+              <table className="xl-sheet">
+                <thead><tr><th className="rn">#</th><th>File</th><th className="num">Size</th></tr></thead>
+                <tbody>
+                  {viewing.documents.map((d, i) => (
+                    <tr key={d.id} data-doc-row={d.name}>
+                      <td className="rn">{i + 1}</td><td>{d.name}</td><td className="num">{fmtSize(d.size)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <PdfPane height={480} files={viewing.documents.map((d, i) => ({
+              key: d.id, label: `${i + 1}`, name: d.name,
+              path: `/vendors/applications/${viewing.id}/documents/${d.id}`,
+            }))} />
+          </div>
+        </div>
+      )}
     </Shell>
+  );
+}
+
+/** The vendor's own categories as read-only chips; "Other" shows the name it typed. */
+function CategoryChips({ a }: { a: Application }) {
+  const list = a.category_list ?? [];
+  if (list.length === 0) return <span className="text-mute" data-no-category="">No category</span>;
+  return (
+    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
+      {list.map(c => (
+        <span key={c.code} className="pill" data-cat-chip={c.code}>
+          {c.code === 'OTHER' && a.other_category ? `Other: ${a.other_category}` : c.name}
+        </span>
+      ))}
+    </span>
   );
 }

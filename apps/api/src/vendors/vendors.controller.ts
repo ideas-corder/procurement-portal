@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt.guard';
 import { VendorsService } from './vendors.service';
 import { VendorGovernanceService } from './vendor-governance.service';
@@ -49,19 +49,43 @@ export class VendorsController {
     return this.svc.applications(u.role);
   }
 
+  /** GET /vendors/applications/:id/documents/:docId — view one uploaded document. */
+  @Get('applications/:id/documents/:docId')
+  async applicationDocument(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('docId', new ParseUUIDPipe()) docId: string,
+    @Req() req: any, @Res() res: any,
+  ) {
+    const u = req.user as AuthenticatedUser;
+    const file = await this.svc.applicationDocument(u.role, id, docId);
+    const safe = file.name.replace(/["\\]/g, '_');
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Content-Length', String(file.size));
+    res.setHeader('Content-Disposition', `inline; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; sandbox");
+    file.stream.on('error', () => {
+      if (!res.headersSent) res.status(404).json({ statusCode: 404, message: 'file not found' });
+      else res.destroy();
+    });
+    file.stream.pipe(res);
+  }
+
   /**
    * POST /vendors/applications/:id/approve — create the vendor, its category
    * and its supplier login from an onboarding application.
-   * Body (all optional): contactEmail, categories[], note.
+   * Body (all optional): contactEmail, note. The categories are the ones the
+   * applicant chose; they cannot be changed here.
    */
   @Post('applications/:id/approve')
   async approveApplication(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body: { contactEmail?: string; categories?: string[]; note?: string },
+    @Body() body: { contactEmail?: string; note?: string },
     @Req() req: any,
   ) {
     const u = req.user as AuthenticatedUser;
-    return this.apps.approve(id, { id: u.id, role: u.role, costCenterIds: u.costCenterIds ?? [] }, body ?? {});
+    return this.apps.approve(id, { id: u.id, role: u.role, costCenterIds: u.costCenterIds ?? [] },
+      { contactEmail: body?.contactEmail, note: body?.note });
   }
 
   /** POST /vendors/applications/:id/password-link — a fresh one-time set-password link. */

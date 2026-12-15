@@ -4,6 +4,7 @@
 //   node scripts/probe_b2_attachments.mjs     (API on :33001)
 //
 // Creates one supplier and one tender (test data, like the e2e scripts).
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -41,7 +42,7 @@ check(await dl(pub, T['hod.finance@pakboxes.pk']) === 200, 'a published tender d
 // 3. A supplier uploads a bid document to a SEALED tender but has not bid yet.
 const run = Date.now() % 1e7;
 const email = `docs${run}@example.test`;
-const sub = await api('/onboarding/applications', { method: 'POST', body: { legalName: `Doc Bidder ${run}`, ntn: `${run}-55`, contactName: 'Doc', contactEmail: email, categories: 'IT_HARDWARE' } });
+const sub = await applyVendor(API, { method: 'POST', body: { legalName: `Doc Bidder ${run}`, ntn: `${run}-55`, contactName: 'Doc', contactEmail: email, categories: 'IT_HARDWARE' } });
 const app = (await api('/vendors/applications', { token: T['procurement@pakboxes.pk'] })).data.applications.find(a => a.reference === sub.data.reference);
 const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: T['procurement@pakboxes.pk'], body: {} });
 await api('/auth/set-password', { method: 'POST', body: { token: ap.data.passwordLink.url.split('/').pop(), password: `DocPw${run}` } });

@@ -1,6 +1,6 @@
 import { Injectable, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { DbService } from '../db/db.service';
-import { LIGHT_ITEM_CATEGORIES, LIGHT_ITEM_CATEGORY_IDS } from '@procurement/workflow-engine';
+import { AttachmentsService } from '../attachments/attachments.service';
 
 /**
  * What the public form may send. Mirrors the prototype's fields exactly.
@@ -16,8 +16,29 @@ export type VendorApplicationInput = {
   ntn?: string | null;
   contactName?: string | null;
   contactEmail?: string | null;
-  categories?: string | null;
+  contactPhone?: string | null;
+  /** One or more category codes: an array, or a comma separated string. */
+  categories?: string | string[] | null;
+  /** The applicant's own category name, when "Other" is ticked. */
+  otherCategory?: string | null;
 };
+
+/** A supporting document sent with the application. */
+export type OnboardingDocument = { name: string; type: string; data: Buffer };
+
+/** Pakistani mobile number, 11 digits: 03XXXXXXXXX. */
+export const PHONE_RE = /^03\d{9}$/;
+/** "Other" category name: letters and spaces only, max 50. */
+export const OTHER_CATEGORY_RE = /^[A-Za-z][A-Za-z ]{0,49}$/;
+export const OTHER_CODE = 'OTHER';
+export const MAX_DOCUMENTS = 10;
+
+/** Allowed document types, checked against the file's own first bytes. */
+const DOC_TYPES: Array<{ mime: string; ext: RegExp; magic: (b: Buffer) => boolean }> = [
+  { mime: 'application/pdf', ext: /\.pdf$/i, magic: (b) => b.subarray(0, 5).toString('latin1') === '%PDF-' },
+  { mime: 'image/jpeg', ext: /\.jpe?g$/i, magic: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  { mime: 'image/png', ext: /\.png$/i, magic: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+];
 
 /** Copy lifted from the prototype's vendor-onboard-public screen. */
 export const ONBOARDING_TITLE = 'Vendor Onboarding';
@@ -32,8 +53,10 @@ export const ONBOARDING_FIELDS = [
   { key: 'legalName', label: 'Company name', required: true },
   { key: 'ntn', label: 'NTN / Tax ID', required: true },
   { key: 'contactName', label: 'Contact person', required: false },
-  { key: 'contactEmail', label: 'Email', required: false },
-  { key: 'categories', label: 'Categories supplied', required: false },
+  { key: 'contactEmail', label: 'Email', required: true },
+  { key: 'contactPhone', label: 'Phone', required: true },
+  { key: 'categories', label: 'Categories supplied', required: true },
+  { key: 'documents', label: 'Upload documents', required: true },
 ] as const;
 
 /**
@@ -53,7 +76,7 @@ export const ONBOARDING_FIELDS = [
  */
 @Injectable()
 export class OnboardingService {
-  constructor(private readonly db: DbService) {}
+  constructor(private readonly db: DbService, private readonly attachments: AttachmentsService) {}
 
   // ── GET /onboarding/form ─────────────────────────────────────────────────
   /**
@@ -95,9 +118,13 @@ export class OnboardingService {
       notice: ONBOARDING_PUBLIC_NOTICE,
       submitLabel: 'Submit application',
       fields: ONBOARDING_FIELDS,
-      categoryOptions: (groups.rows ?? []).map((r) => ({
+      // "Other" is its own tick box on the form, with a name field under it.
+      categoryOptions: (groups.rows ?? []).filter((r) => r.code !== OTHER_CODE).map((r) => ({
         id: r.code, label: r.name, desc: r.code,
       })),
+      otherCode: OTHER_CODE,
+      maxDocuments: MAX_DOCUMENTS,
+      documentTypes: 'PDF, JPG, PNG',
     };
   }
 
@@ -111,19 +138,36 @@ export class OnboardingService {
    * database rather than by reading rows first, which is what makes it hold
    * under concurrent submissions instead of merely usually holding.
    */
-  async submit(input: VendorApplicationInput) {
+  async submit(input: VendorApplicationInput, documents: OnboardingDocument[] = []) {
     const legalName = this.collapse(input?.legalName);
     const ntn = this.collapse(input?.ntn);
     const contactName = this.collapse(input?.contactName);
     const contactEmail = this.collapse(input?.contactEmail);
-    const categories = await this.normaliseCategory(input?.categories);
+    const contactPhone = this.collapse(input?.contactPhone);
 
     if (!legalName) throw new BadRequestException('Company name is required.');
     if (!ntn) throw new BadRequestException('NTN / Tax ID is required.');
-
-    if (contactEmail && !this.looksLikeEmail(contactEmail)) {
+    if (!contactEmail) throw new BadRequestException('Email is required.');
+    if (!this.looksLikeEmail(contactEmail)) {
       throw new BadRequestException('Email is not a valid address.');
     }
+    if (!contactPhone) throw new BadRequestException('Phone is required.');
+    if (!PHONE_RE.test(contactPhone)) {
+      throw new BadRequestException('Phone must be 11 digits like 03001234567.');
+    }
+
+    let codes = await this.normaliseCategories(input?.categories);
+    const other = this.collapse(input?.otherCategory);
+    if (other && !codes.includes(OTHER_CODE)) codes = [...codes, OTHER_CODE];
+    if (codes.length === 0) throw new BadRequestException('Select at least one category.');
+    if (codes.includes(OTHER_CODE)) {
+      if (!other) throw new BadRequestException('Write the name of your "Other" category.');
+      if (!OTHER_CATEGORY_RE.test(other)) {
+        throw new BadRequestException('Other category: letters and spaces only, max 50 characters.');
+      }
+    }
+    const categories = codes.join(',');
+    const docs = this.checkDocuments(documents);
 
     const r = await this.db.query<any>(
       // ON CONFLICT (ntn) WHERE <predicate> DO NOTHING is how the duplicate is
@@ -146,11 +190,12 @@ export class OnboardingService {
       // two simultaneous submissions both see no existing row. Letting the
       // index refuse the write is both correct and race-free.
       `INSERT INTO core.vendor_applications
-         (legal_name, ntn, contact_name, contact_email, categories, state)
-       VALUES ($1, $2, $3, $4, $5, 'Submitted')
+         (legal_name, ntn, contact_name, contact_email, contact_phone, categories, other_category, state)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Submitted')
        ON CONFLICT (ntn) WHERE state IN ('Submitted','Under_Review') DO NOTHING
        RETURNING id, reference, state, submitted_at`,
-      [legalName, ntn, contactName || null, contactEmail || null, categories || null],
+      [legalName, ntn, contactName || null, contactEmail, contactPhone, categories,
+       codes.includes(OTHER_CODE) ? other : null],
       { role: 'public', bypassRls: true },
     );
 
@@ -164,6 +209,27 @@ export class OnboardingService {
     }
 
     const row = r.rows[0];
+
+    // The documents hang off the application. If any one cannot be stored, the
+    // application is removed again so the applicant can simply submit again
+    // (a live row would block its NTN while having no documents).
+    try {
+      for (const d of docs) {
+        await this.attachments.uploadToParent(
+          'vendor_app', row.id, null as any, 'public', [], AttachmentsService.bufferReq(d.data), d.name, d.type,
+        );
+      }
+    } catch (e) {
+      await this.db.query(
+        `WITH a AS (SELECT id FROM core.attachment_registry WHERE parent_type = 'vendor_app' AND parent_id = $1::uuid),
+              au AS (DELETE FROM core.attachment_audit WHERE attachment_id IN (SELECT id FROM a)),
+              ar AS (DELETE FROM core.attachment_registry WHERE id IN (SELECT id FROM a))
+         DELETE FROM core.vendor_applications WHERE id = $1::uuid`,
+        [row.id], { role: 'public', bypassRls: true },
+      ).catch(() => undefined);
+      throw e;
+    }
+
     return {
       // The database's reference, not one this service made up.
       reference: row.reference,
@@ -283,6 +349,46 @@ export class OnboardingService {
    * written into a vendor row. Refusing them below, by name, is deliberate: a
    * silent acceptance is how the original contradiction arose.
    */
+  private async normaliseCategories(v: unknown): Promise<string[]> {
+    const list = (Array.isArray(v) ? v : String(v ?? '').split(','))
+      .map((x) => this.collapse(x)).filter(Boolean);
+    if (list.length === 0) return [];
+    if (list.length > 50) throw new BadRequestException('Too many categories.');
+    const groups = await this.db.query<{ code: string; name: string }>(
+      `SELECT c.code, c.name FROM core.categories c WHERE c.active`, [], { bypassRls: true },
+    );
+    const rows = groups.rows ?? [];
+    const out: string[] = [];
+    for (const raw of list) {
+      const hit = rows.find((r) => r.code.toUpperCase() === raw.toUpperCase() || r.name.toLowerCase() === raw.toLowerCase());
+      // Unknown: normaliseCategory() throws with the precise reason.
+      const code = hit ? hit.code : await this.normaliseCategory(raw);
+      if (code && !out.includes(code)) out.push(code);
+    }
+    return out;
+  }
+
+  /** 1 to MAX_DOCUMENTS files; PDF, JPG or PNG, checked by their first bytes. */
+  private checkDocuments(documents: OnboardingDocument[]): OnboardingDocument[] {
+    if (!documents || documents.length === 0) throw new BadRequestException('Upload at least one document.');
+    if (documents.length > MAX_DOCUMENTS) {
+      throw new BadRequestException(`You can upload at most ${MAX_DOCUMENTS} documents.`);
+    }
+    const used = new Set<string>();
+    return documents.map((d, i) => {
+      const name = String(d.name ?? '').trim() || `document-${i + 1}`;
+      const t = DOC_TYPES.find((x) => x.ext.test(name));
+      if (!t || !d.data?.length || !t.magic(d.data)) {
+        throw new BadRequestException(`"${name}": only PDF, JPG or PNG files are allowed.`);
+      }
+      // Two files of the same name on one application would replace each other.
+      let unique = name;
+      for (let n = 2; used.has(unique.toLowerCase()); n++) unique = `${n}_${name}`;
+      used.add(unique.toLowerCase());
+      return { name: unique, type: t.mime, data: d.data };
+    });
+  }
+
   private async normaliseCategory(v: unknown): Promise<string | null> {
     const raw = this.collapse(v);
     if (!raw) return null;

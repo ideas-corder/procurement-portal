@@ -12,6 +12,7 @@
 // Needs the `playwright` package (like the other verify_*_ui scripts). If the
 // installed browser build differs from the package's, point PW_CHROMIUM at a
 // chrome.exe.
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { tmpdir } from 'node:os';
@@ -45,7 +46,7 @@ const VENDOR = `UI Supplies ${run}`;
 // A fresh supplier in IT hardware, through the real onboarding + approval path.
 const proc = await session('procurement@pakboxes.pk');
 const vEmail = `ui${run}@example.test`;
-const sub = await call('/onboarding/applications', { method: 'POST', body: {
+const sub = await applyVendor(API, { method: 'POST', body: {
   legalName: VENDOR, ntn: `${run}-77`, contactName: 'UI', contactEmail: vEmail, categories: 'IT_HARDWARE' } });
 const app = (await call('/vendors/applications', { token: proc.token })).data.applications.find(a => a.reference === sub.data.reference);
 const ap = await call(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: proc.token, body: {} });

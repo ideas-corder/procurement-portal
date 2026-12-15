@@ -32,6 +32,7 @@
 //
 // Each run creates two real vendors (vendors cannot be deleted by design).
 
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -78,7 +79,7 @@ step('1-3. two new companies register, get approved, set passwords');
 async function newSupplier(tag) {
   const email = `${tag.toLowerCase()}${run}@example.test`;
   const name = `${tag} Computers ${run}`;
-  const sub = await api('/onboarding/applications', { method: 'POST', body: {
+  const sub = await applyVendor(API, { method: 'POST', body: {
     legalName: name, ntn: `${run}-${tag.charCodeAt(0)}`, contactName: `${tag} Owner`, contactEmail: email, categories: 'IT_HARDWARE' } });
   if (!ok2xx(sub)) die(`application for ${tag} failed: ${JSON.stringify(sub.data)}`);
   const app = (await api('/vendors/applications', { token: procurement })).data.applications.find(a => a.reference === sub.data.reference);

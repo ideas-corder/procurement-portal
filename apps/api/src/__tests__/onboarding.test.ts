@@ -17,6 +17,7 @@ import {
   ONBOARDING_PUBLIC_NOTICE,
   ONBOARDING_SUBMIT_SUCCESS,
   ONBOARDING_FIELDS,
+  MAX_DOCUMENTS,
 } from '../onboarding/onboarding.service';
 import { DbService } from '../db/db.service';
 import { LIGHT_ITEM_CATEGORY_IDS } from '@procurement/workflow-engine';
@@ -55,8 +56,25 @@ function dbWithVocabularies(categories: any[], itemGroups: any[]) {
   } as unknown as DbService;
 }
 
+/** Stores nothing: the document upload itself is covered by the live e2e. */
+const uploads: any[] = [];
+const fakeAttachments = {
+  uploadToParent: async (...args: any[]) => { uploads.push(args); return { attachment_id: 'a' }; },
+} as any;
+
 const svc = (rows: any[] = [], rowCount?: number) =>
-  new OnboardingService(dbReturning(rows, rowCount));
+  new OnboardingService(dbReturning(rows, rowCount), fakeAttachments);
+const make = (db: DbService) => new OnboardingService(db, fakeAttachments);
+
+/** One small valid PDF, the minimum the form needs. */
+const PDF = { name: 'registration.pdf', type: '', data: Buffer.from('%PDF-1.4\n%%EOF\n', 'latin1') };
+const DOCS = [PDF];
+/** Everything a valid application needs; each test overrides what it probes. */
+const VALID = {
+  legalName: 'Acme', ntn: '1-1', contactEmail: 'a@b.co', contactPhone: '03001234567', categories: 'IT_HARDWARE',
+};
+/** A db that knows the categories and accepts the insert. */
+const okDb = () => dbWithVocabularies(CATEGORY_ROWS, ITEM_GROUP_ROWS);
 
 /**
  * What core.categories returns.
@@ -68,6 +86,7 @@ const svc = (rows: any[] = [], rowCount?: number) =>
  */
 const CATEGORY_ROWS = [
   { code: 'IT_HARDWARE', name: 'IT hardware' },
+  { code: 'OTHER', name: 'Other' },
   { code: 'OFFICE_SUPPLIES', name: 'Office supplies' },
   { code: 'PROFESSIONAL_SERVICES', name: 'Professional services' },
   { code: 'FACILITIES', name: 'Facilities / FM' },
@@ -96,9 +115,9 @@ test('O2 the public-form notice keeps both of its claims', () => {
   assert.match(ONBOARDING_PUBLIC_NOTICE, /validated by Procurement before vendor master creation/);
 });
 
-test('O3 exactly Company name and NTN are required, as the prototype marks them', () => {
+test('O3 required: company, NTN, email, phone, categories and documents (user request 2026-12-15)', () => {
   const required = ONBOARDING_FIELDS.filter((f) => f.required).map((f) => f.key);
-  assert.deepEqual(required, ['legalName', 'ntn']);
+  assert.deepEqual(required, ['legalName', 'ntn', 'contactEmail', 'contactPhone', 'categories', 'documents']);
 });
 
 test('O4 the NTN field keeps the prototype\'s own label', () => {
@@ -113,7 +132,11 @@ test('O5 the form exposes the REAL category vocabulary, not the prototype 3', as
   // migration 051. Offering a different vocabulary here would let an applicant
   // apply with a value the vendor master could not store.
   const form = await svc(CATEGORY_ROWS).form();
-  assert.equal(form.categoryOptions.length, CATEGORY_ROWS.length);
+  // "Other" is its own tick box with a name field, not a row in the list.
+  assert.equal(form.categoryOptions.length, CATEGORY_ROWS.length - 1);
+  assert.ok(!form.categoryOptions.some((o: any) => o.id === 'OTHER'));
+  assert.equal(form.otherCode, 'OTHER');
+  assert.equal(form.maxDocuments, 10);
   // The prototype offered "Office equipment", which is not a value anything in
   // this system recognises.
   assert.ok(!form.categoryOptions.some((o: any) => o.id === 'Office equipment'));
@@ -141,30 +164,25 @@ test('O5 the form exposes the REAL category vocabulary, not the prototype 3', as
 test('O6 a missing company name is refused with the prototype\'s wording', async () => {
   // NOT "legalName should be a string" — the applicant sees a form labelled
   // "Company name", so that is the word the error must use.
-  await assert.rejects(
-    () => svc().submit({ ntn: '1234567-8' }),
-    /Company name is required/,
-  );
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, legalName: undefined }, DOCS), /Company name is required/);
 });
 
 test('O7 a missing NTN is refused with the prototype\'s wording', async () => {
-  await assert.rejects(
-    () => svc().submit({ legalName: 'Acme Supplies' }),
-    /NTN \/ Tax ID is required/,
-  );
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, ntn: undefined }, DOCS), /NTN \/ Tax ID is required/);
 });
 
 test('O8 whitespace-only input counts as missing, not as a value', async () => {
   // Without this, "   " would pass the truthiness check and be stored as a
   // company name of three spaces, which the unique index would never catch.
-  await assert.rejects(() => svc().submit({ legalName: '   ', ntn: '1-1' }), /Company name is required/);
-  await assert.rejects(() => svc().submit({ legalName: 'Acme', ntn: '\t\n ' }), /NTN \/ Tax ID is required/);
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, legalName: '   ' }, DOCS), /Company name is required/);
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, ntn: '\t\n ' }, DOCS), /NTN \/ Tax ID is required/);
 });
 
-test('O9 a malformed email is refused', async () => {
+test('O9 email is required, and a malformed one is refused', async () => {
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, contactEmail: '' }, DOCS), /Email is required/);
   for (const bad of ['not-an-email', 'a@b', 'a b@c.com', '@nope.pk', 'two@@at.pk']) {
     await assert.rejects(
-      () => svc().submit({ legalName: 'Acme', ntn: '1-1', contactEmail: bad }),
+      () => make(okDb()).submit({ ...VALID, contactEmail: bad }, DOCS),
       /Email is not a valid address/,
       `should refuse ${bad}`,
     );
@@ -175,40 +193,42 @@ test('O10 an ordinary address is accepted, including the shapes a strict parser 
   // Over-strict validation on a PUBLIC form rejects real applicants, which is
   // worse than accepting an odd-but-legal address.
   for (const good of ['a@b.co', 'first.last@sub.domain.pk', "o'brien@x.pk", 'a+tag@b.pk']) {
-    await svc([{ id: 'i', reference: 'ONB-2026-00001', state: 'Submitted', submitted_at: 'now' }])
-      .submit({ legalName: 'Acme', ntn: '1-1', contactEmail: good });
+    await make(okDb()).submit({ ...VALID, contactEmail: good }, DOCS);
   }
+});
+
+test('O10b phone: required, exactly 11 digits starting 03', async () => {
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, contactPhone: '' }, DOCS), /Phone is required/);
+  for (const bad of ['3402093883', '034020938831', '04402093883', '0340209388a', '+923402093883', '0340-209388']) {
+    await assert.rejects(
+      () => make(okDb()).submit({ ...VALID, contactPhone: bad }, DOCS),
+      /Phone must be 11 digits/,
+      `should refuse ${bad}`,
+    );
+  }
+  await make(okDb()).submit({ ...VALID, contactPhone: '03402093883' }, DOCS);
 });
 
 test('O11 an unknown category is refused, and the message lists what is allowed', async () => {
   await assert.rejects(
-    () => svc(CATEGORY_ROWS).submit({ legalName: 'Acme', ntn: '1-1', categories: 'Underwater Basket Weaving' }),
+    () => make(okDb()).submit({ ...VALID, categories: 'Underwater Basket Weaving' }, DOCS),
     /not a known line category/,
   );
-  // The failure must be actionable by a human filling a form, and it must name
-  // the vocabulary that is actually accepted — D365 item groups.
   await assert.rejects(
-    () => svc(CATEGORY_ROWS).submit({ legalName: 'Acme', ntn: '1-1', categories: 'Nonsense' }),
-    /Allowed: IT_HARDWARE, OFFICE_SUPPLIES, PROFESSIONAL_SERVICES, FACILITIES/,
+    () => make(okDb()).submit({ ...VALID, categories: 'Nonsense' }, DOCS),
+    /Allowed: IT_HARDWARE, OTHER, OFFICE_SUPPLIES, PROFESSIONAL_SERVICES, FACILITIES/,
   );
 });
 
 test('O11b a D365 item group is refused with the reason, not a bare "unknown"', async () => {
-  // The confusion that let the earlier bug survive, now pointing the other way.
-  // An item group is not an unknown value — it is a value from the WRONG
-  // vocabulary, and the message has to say so, because that is the distinction
-  // the applicant is making. Bare "not allowed" sends them looking for a typo.
   await assert.rejects(
-    () => new OnboardingService(dbWithVocabularies(CATEGORY_ROWS, ITEM_GROUP_ROWS))
-      .submit({ legalName: 'Acme', ntn: '1-1', categories: 'IG-OFC' }),
+    () => make(okDb()).submit({ ...VALID, categories: 'IG-OFC' }, DOCS),
     /is a D365 item group, not a line category/,
   );
 });
 
-test('O12 the category is stored as its real code, not the label that was typed', async () => {
-  // The prototype's select sends a LABEL ("Office supplies"); vendor rows hold
-  // category CODES. Storing the label would make the application unreadable to
-  // the RFQ pool and to the admin screens.
+/** A db that records every query, so the INSERT's parameters can be read. */
+function recordingDb() {
   const calls: any[] = [];
   const db = {
     query: async (sql: string, params?: any[]) => {
@@ -218,61 +238,88 @@ test('O12 the category is stored as its real code, not the label that was typed'
       return { rows: [{ id: 'i', reference: 'ONB-2026-00001', state: 'Submitted', submitted_at: 'n' }], rowCount: 1 };
     },
   } as unknown as DbService;
-  await new OnboardingService(db).submit({
-    legalName: 'Acme', ntn: '1-1', categories: 'Office supplies',
-  });
-  const insert = calls.find((c) => /INSERT INTO core\.vendor_applications/.test(c.sql));
-  assert.equal(insert?.params?.[4], 'OFFICE_SUPPLIES');
+  const inserted = () => calls.filter((c) => /INSERT INTO core\.vendor_applications/.test(c.sql)).pop()?.params;
+  return { db, calls, inserted };
+}
+
+test('O12 categories are stored as their real codes, not the labels typed', async () => {
+  const r = recordingDb();
+  await make(r.db).submit({ ...VALID, categories: 'Office supplies' }, DOCS);
+  assert.equal(r.inserted()?.[5], 'OFFICE_SUPPLIES');
 });
 
-test('O13 a category code is accepted as-is, in any case', async () => {
-  const calls: any[] = [];
-  const db = {
-    query: async (sql: string, params?: any[]) => {
-      calls.push({ sql, params });
-      if (/FROM core\.categories/.test(sql)) return { rows: CATEGORY_ROWS, rowCount: CATEGORY_ROWS.length };
-      if (/dimension_values/.test(sql)) return { rows: ITEM_GROUP_ROWS, rowCount: ITEM_GROUP_ROWS.length };
-      return { rows: [{ id: 'i', reference: 'ONB-2026-00001', state: 'Submitted', submitted_at: 'n' }], rowCount: 1 };
-    },
-  } as unknown as DbService;
-  await new OnboardingService(db).submit({
-    legalName: 'Acme', ntn: '1-1', categories: 'office_supplies',
-  });
-  const insert = calls.find((c) => /INSERT INTO core\.vendor_applications/.test(c.sql));
-  assert.equal(insert?.params?.[4], 'OFFICE_SUPPLIES', 'the stored code must be the canonical upper-case one');
+test('O13 several categories, as a list or comma separated, any case; duplicates dropped', async () => {
+  const r = recordingDb();
+  const s = make(r.db);
+  await s.submit({ ...VALID, categories: ['it hardware', 'FACILITIES', 'IT_HARDWARE'] }, DOCS);
+  assert.equal(r.inserted()?.[5], 'IT_HARDWARE,FACILITIES');
+  await s.submit({ ...VALID, ntn: '1-2', categories: 'office_supplies, facilities' }, DOCS);
+  assert.equal(r.inserted()?.[5], 'OFFICE_SUPPLIES,FACILITIES');
 });
 
-test('O13b a category name is accepted whatever its case, and omitting one is allowed', async () => {
-  const calls: any[] = [];
-  const db = {
-    query: async (sql: string, params?: any[]) => {
-      calls.push({ sql, params });
-      if (/FROM core\.categories/.test(sql)) return { rows: CATEGORY_ROWS, rowCount: CATEGORY_ROWS.length };
-      if (/dimension_values/.test(sql)) return { rows: ITEM_GROUP_ROWS, rowCount: ITEM_GROUP_ROWS.length };
-      return { rows: [{ id: 'i', reference: 'ONB-2026-00001', state: 'Submitted', submitted_at: 'n' }], rowCount: 1 };
-    },
-  } as unknown as DbService;
-  const s = new OnboardingService(db);
-  // The MOST RECENT insert — `find` would return the first one forever and
-  // every assertion after the first would silently re-test it.
-  const inserted = () =>
-    calls.filter((c) => /INSERT INTO core\.vendor_applications/.test(c.sql)).pop()?.params?.[4];
+test('O13b at least one category is required', async () => {
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, categories: '' }, DOCS), /Select at least one category/);
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, categories: [] }, DOCS), /Select at least one category/);
+});
 
-  await s.submit({ legalName: 'Acme', ntn: '1-1', categories: 'it hardware' });
-  assert.equal(inserted(), 'IT_HARDWARE');
-  await s.submit({ legalName: 'Acme', ntn: '1-2', categories: 'FACILITIES' });
-  assert.equal(inserted(), 'FACILITIES');
-  // And a category may simply be omitted.
-  calls.length = 0;
-  await s.submit({ legalName: 'Acme', ntn: '1-3' });
-  assert.equal(inserted(), null);
+test('O13c "Other": needs a name, letters and spaces only, max 50; stored beside the OTHER code', async () => {
+  await assert.rejects(() => make(okDb()).submit({ ...VALID, categories: ['OTHER'] }, DOCS), /Write the name of your "Other" category/);
+  for (const bad of ['Solar 2', 'Solar & Wind', '-Solar', 'x'.repeat(51)]) {
+    await assert.rejects(
+      () => make(okDb()).submit({ ...VALID, categories: ['OTHER'], otherCategory: bad }, DOCS),
+      /letters and spaces only, max 50/,
+      `should refuse ${bad}`,
+    );
+  }
+  const r = recordingDb();
+  await make(r.db).submit({ ...VALID, categories: ['IT_HARDWARE', 'OTHER'], otherCategory: 'Solar panels' }, DOCS);
+  assert.equal(r.inserted()?.[5], 'IT_HARDWARE,OTHER');
+  assert.equal(r.inserted()?.[6], 'Solar panels');
+  // A name without ticking Other still counts as Other.
+  await make(r.db).submit({ ...VALID, ntn: '1-3', categories: [], otherCategory: 'Catering' }, DOCS);
+  assert.equal(r.inserted()?.[5], 'OTHER');
+  // No Other: the typed name is not stored.
+  await make(r.db).submit({ ...VALID, ntn: '1-4' }, DOCS);
+  assert.equal(r.inserted()?.[6], null);
+});
+
+test('O13d documents: 1 to 10, PDF / JPG / PNG by their own bytes', async () => {
+  await assert.rejects(() => make(okDb()).submit(VALID, []), /Upload at least one document/);
+  await assert.rejects(
+    () => make(okDb()).submit(VALID, Array.from({ length: MAX_DOCUMENTS + 1 }, (_, i) => ({ ...PDF, name: `d${i}.pdf` }))),
+    /at most 10 documents/,
+  );
+  // A .pdf name on non-PDF bytes, and a type that is not allowed.
+  await assert.rejects(() => make(okDb()).submit(VALID, [{ ...PDF, data: Buffer.from('MZ not a pdf') }]), /only PDF, JPG or PNG/);
+  await assert.rejects(() => make(okDb()).submit(VALID, [{ ...PDF, name: 'x.exe' }]), /only PDF, JPG or PNG/);
+  const png = { name: 'logo.png', type: '', data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]) };
+  const jpg = { name: 'card.JPG', type: '', data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0]) };
+  uploads.length = 0;
+  await make(okDb()).submit(VALID, [PDF, png, jpg, { ...PDF }]);
+  assert.equal(uploads.length, 4, 'every document is stored');
+  assert.deepEqual(uploads.map((u) => u[0]), ['vendor_app', 'vendor_app', 'vendor_app', 'vendor_app']);
+  assert.deepEqual(uploads.map((u) => u[7]), ['application/pdf', 'image/png', 'image/jpeg', 'application/pdf']);
+  // Two files of the same name must not replace each other.
+  assert.deepEqual(uploads.map((u) => u[6]), ['registration.pdf', 'logo.png', 'card.JPG', '2_registration.pdf']);
+});
+
+test('O13e a document that cannot be stored removes the application again', async () => {
+  const r = recordingDb();
+  const failing = { uploadToParent: async () => { throw new Error('disk full'); } } as any;
+  await assert.rejects(() => new OnboardingService(r.db, failing).submit(VALID, DOCS), /disk full/);
+  assert.ok(r.calls.some((c) => /DELETE FROM core\.vendor_applications/.test(c.sql)), 'the half-made application is deleted');
 });
 
 test('O14 the reference in the response is the ONE the database assigned', async () => {
   // The whole point of W4 §7. If this service ever generated a reference, the
   // applicant would be handed something that is not in the database.
-  const r = await svc([{ id: 'i', reference: 'ONB-2026-00442', state: 'Submitted', submitted_at: 'n' }])
-    .submit({ legalName: 'Acme', ntn: '1-1' });
+  const db = {
+    query: async (sql: string) => {
+      if (/FROM core\.categories/.test(sql)) return { rows: CATEGORY_ROWS, rowCount: CATEGORY_ROWS.length };
+      return { rows: [{ id: 'i', reference: 'ONB-2026-00442', state: 'Submitted', submitted_at: 'n' }], rowCount: 1 };
+    },
+  } as unknown as DbService;
+  const r = await make(db).submit(VALID, DOCS);
   assert.equal(r.reference, 'ONB-2026-00442');
   assert.equal(r.state, 'Submitted');
   assert.equal(r.message, ONBOARDING_SUBMIT_SUCCESS);
@@ -283,8 +330,14 @@ test('O15 a duplicate LIVE NTN becomes a 409 that leaks nothing', async () => {
   // rowCount 0 with ON CONFLICT DO NOTHING is the duplicate signal. The message
   // must not include the reference or anything about the existing application:
   // this endpoint is public.
+  const db = {
+    query: async (sql: string) => {
+      if (/FROM core\.categories/.test(sql)) return { rows: CATEGORY_ROWS, rowCount: CATEGORY_ROWS.length };
+      return { rows: [], rowCount: 0 };
+    },
+  } as unknown as DbService;
   await assert.rejects(
-    () => svc([], 0).submit({ legalName: 'Acme', ntn: '1-1' }),
+    () => make(db).submit(VALID, DOCS),
     (e: any) => {
       assert.equal(e.constructor.name, 'ConflictException');
       assert.match(e.message, /already under review/i);

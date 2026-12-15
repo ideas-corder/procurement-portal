@@ -1,6 +1,7 @@
 // Live auction step 3: the supplier page, end to end in a browser.
 //   PW_CHROMIUM=<chrome.exe> node scripts/verify_auction_supplier_ui.mjs <screenshot dir>
 // (needs the playwright package, like verify_tender_portal_ui.mjs)
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { spawnSync } from 'node:child_process';
@@ -18,7 +19,7 @@ const run = Date.now() % 1e7;
 const proc = await login('procurement@pakboxes.pk');
 async function supplier(tag) {
   const email = `${tag.toLowerCase()}ui${run}@example.test`, pw = `${tag}Pw${run}x`;
-  const sub = await api('/onboarding/applications', { method: 'POST', body: { legalName: `${tag} UI Auction ${run}`, ntn: `${run}-${tag.charCodeAt(0)}6`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
+  const sub = await applyVendor(API, { method: 'POST', body: { legalName: `${tag} UI Auction ${run}`, ntn: `${run}-${tag.charCodeAt(0)}6`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
   const app = (await api('/vendors/applications', { token: proc })).data.applications.find(a => a.reference === sub.data.reference);
   const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: proc, body: {} });
   await api('/auth/set-password', { method: 'POST', body: { token: ap.data.passwordLink.url.split('/').pop(), password: pw } });

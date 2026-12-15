@@ -2,6 +2,7 @@ import { Injectable, ForbiddenException, NotFoundException } from '@nestjs/commo
 import { DbService } from '../db/db.service';
 import { roleAllowed } from '@procurement/roles';
 import { parseJsonb } from '../sourcing/rfq.status';
+import { AttachmentsService } from '../attachments/attachments.service';
 
 /**
  * The prototype's grade and risk vocabulary (blueprint 9.5), kept in ONE place.
@@ -230,7 +231,7 @@ function deriveCompliance(row: any) {
 
 @Injectable()
 export class VendorsService {
-  constructor(private readonly db: DbService) {}
+  constructor(private readonly db: DbService, private readonly attachments: AttachmentsService) {}
 
   /** The blueprint gates all three screens on procurement, hod, cs. */
   private assertVendorRead(role: string) {
@@ -327,9 +328,16 @@ export class VendorsService {
     }
     const r = await this.db.query<any>(
       `SELECT a.id, a.reference, a.legal_name, a.ntn, a.contact_name, a.contact_email,
-              a.categories, a.state, a.reference_note, a.submitted_at,
+              a.contact_phone, a.categories, a.other_category, a.state, a.reference_note, a.submitted_at,
               a.reviewed_at, a.decision_note,
-              rv.email AS reviewed_by_email
+              rv.email AS reviewed_by_email,
+              (SELECT coalesce(json_agg(json_build_object('id', d.id, 'name', d.name, 'size', d.size_bytes,
+                                                          'mime', d.mime_type) ORDER BY d.name), '[]'::json)
+                 FROM core.attachment_registry d
+                WHERE d.parent_type = 'vendor_app' AND d.parent_id = a.id AND d.status = 'ACTIVE') AS documents,
+              (SELECT coalesce(json_agg(json_build_object('code', c.code, 'name', c.name) ORDER BY c.name), '[]'::json)
+                 FROM core.categories c
+                WHERE c.code = ANY (string_to_array(coalesce(a.categories, ''), ','))) AS category_list
          FROM core.vendor_applications a
          LEFT JOIN core.users rv ON rv.id = a.reviewed_by_user_id
         ORDER BY (a.state IN ('Submitted','Under_Review')) DESC NULLS LAST,
@@ -337,7 +345,11 @@ export class VendorsService {
       [],
       { role, bypassRls: true },
     );
-    const rows = r.rows;
+    const rows = r.rows.map((x: any) => ({
+      ...x,
+      documents: parseJsonb(x.documents) ?? [],
+      category_list: parseJsonb(x.category_list) ?? [],
+    }));
     return {
       // Counts the queue UI needs, computed rather than left to the renderer.
       totals: {
@@ -347,6 +359,20 @@ export class VendorsService {
       },
       applications: rows,
     };
+  }
+
+  /** One document of an application, for Procurement / CS to view. */
+  async applicationDocument(role: string, appId: string, docId: string) {
+    if (!roleAllowed(role, 'procurement,cs')) {
+      throw new ForbiddenException('Vendor applications are visible to Procurement and CS only.');
+    }
+    const r = await this.db.query<any>(
+      `SELECT id FROM core.attachment_registry
+        WHERE id = $1::uuid AND parent_type = 'vendor_app' AND parent_id = $2::uuid AND status = 'ACTIVE'`,
+      [docId, appId], { role, bypassRls: true },
+    );
+    if (r.rows.length === 0) throw new NotFoundException('document not found');
+    return this.attachments.openFile(String(r.rows[0].id));
   }
 
   /**

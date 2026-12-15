@@ -4,6 +4,7 @@
 //   node scripts/probe_a8_double_bid.mjs     (API on :33001)
 //
 // Creates one supplier and ROUNDS tenders (test data, like the e2e scripts).
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -27,7 +28,7 @@ const procurement = await login('procurement@pakboxes.pk');
 
 // One supplier in IT_HARDWARE, created through the real onboarding path.
 const email = `race${run}@example.test`;
-const sub = await api('/onboarding/applications', { method: 'POST', body: { legalName: `Race Bidder ${run}`, ntn: `${run}-77`, contactName: 'Race', contactEmail: email, categories: 'IT_HARDWARE' } });
+const sub = await applyVendor(API, { method: 'POST', body: { legalName: `Race Bidder ${run}`, ntn: `${run}-77`, contactName: 'Race', contactEmail: email, categories: 'IT_HARDWARE' } });
 const app = (await api('/vendors/applications', { token: procurement })).data.applications.find(a => a.reference === sub.data.reference);
 const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: procurement, body: {} });
 const pw = `RacePw${run}`;

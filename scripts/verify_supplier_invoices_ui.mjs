@@ -10,6 +10,7 @@
 //
 // Each run creates one real supplier (vendors cannot be deleted by design).
 // Needs the `playwright` package; PW_CHROMIUM may point at a chrome.exe.
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { chromium } from 'playwright';
 import { tmpdir } from 'node:os';
@@ -36,7 +37,7 @@ const PO = `PO-${String(run).padStart(9, '0')}`;
 
 const proc = await session('procurement@pakboxes.pk');
 const vEmail = `invui${run}@example.test`;
-const sub = await call('/onboarding/applications', { method: 'POST', body: {
+const sub = await applyVendor(API, { method: 'POST', body: {
   legalName: VENDOR, ntn: `${run}-66`, contactName: 'UI', contactEmail: vEmail, categories: 'IT_HARDWARE' } });
 const app = (await call('/vendors/applications', { token: proc.token })).data.applications.find(a => a.reference === sub.data.reference);
 const ap = await call(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: proc.token, body: {} });

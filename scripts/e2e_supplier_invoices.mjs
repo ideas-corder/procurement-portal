@@ -5,6 +5,7 @@
 //
 // Each run creates two real suppliers (vendors cannot be deleted by design).
 
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -34,7 +35,7 @@ const procurement = await login('procurement@pakboxes.pk');
 
 async function supplier(tag) {
   const email = `${tag.toLowerCase()}i${run}@example.test`;
-  const sub = await api('/onboarding/applications', { method: 'POST', body: { legalName: `${tag} Invoices ${run}`, ntn: `${run}-${tag.length}${tag.charCodeAt(1)}7`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
+  const sub = await applyVendor(API, { method: 'POST', body: { legalName: `${tag} Invoices ${run}`, ntn: `${run}-${tag.length}${tag.charCodeAt(1)}7`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
   const app = (await api('/vendors/applications', { token: procurement })).data.applications.find(a => a.reference === sub.data.reference);
   const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: procurement, body: {} });
   const pw = `${tag}Pw${run}`;
@@ -50,9 +51,9 @@ const po2 = `PO-${String(run + 1).padStart(9, '0')}`;
 const PO_PDF = Buffer.from('%PDF-1.4\n% purchase order\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
 // Body = the invoice PDF then the PO PDF (mandatory since migration 088); x-invoice-bytes splits them.
 const upload = (token, { po = po1, no, amount = '1500.50', file = PDF, name = 'invoice.pdf', type = 'application/pdf',
-                         poFile = PO_PDF, poName = 'po.pdf' } = {}) =>
-  api('/supplier/invoices', {
-    method: 'POST', token, raw: poFile ? Buffer.concat([file, poFile]) : file,
+                         poFile = PO_PDF, poName = 'po.pdf', replace } = {}) =>
+  api(replace ? `/supplier/invoices/${replace}` : '/supplier/invoices', {
+    method: replace ? 'PUT' : 'POST', token, raw: poFile ? Buffer.concat([file, poFile]) : file,
     headers: { 'content-type': type, 'x-file-name': encodeURIComponent(name), 'x-po-number': po, 'x-invoice-number': no, 'x-invoice-amount': amount,
                ...(poFile ? { 'x-invoice-bytes': String(file.length), 'x-po-file-name': encodeURIComponent(poName) } : {}) },
   });
@@ -132,6 +133,44 @@ check(same.status === 201, 'both files named invoice.pdf: accepted', same.data);
 check(sql(`SELECT a.name || '|' || p.name FROM proc.supplier_invoices i JOIN core.attachment_registry a ON a.id=i.attachment_id JOIN core.attachment_registry p ON p.id=i.po_attachment_id WHERE i.id='${same.data.id}'`) === 'invoice.pdf|PO_invoice.pdf', 'same names kept apart (PO_ prefix), neither replaced');
 check((await api(`/invoices?q=${po2}`, { token: fin })).data.invoices.length >= 1, 'search by PO number works');
 check(sql(`SELECT count(*) FROM audit.audit_log WHERE entity='proc.supplier_invoices' AND action='create' AND after->>'invoice_number' LIKE 'INV-${run}-%'`) === '6', 'every upload is audited');
+
+console.log('== accept / reject (user request 2026-12-15) ==');
+const st = (id) => sql(`SELECT status || '|' || coalesce(review_note, '') FROM proc.supplier_invoices WHERE id='${id}'`);
+check(st(i1.data.id) === 'Submitted|', 'a new invoice is Submitted (under review)', st(i1.data.id));
+check((await api('/supplier/invoices', { token: a.token })).data.invoices.every(x => x.status === 'Submitted'), 'the supplier sees the status');
+const aud = await login('audit@pakboxes.pk');
+check((await api(`/invoices/${i1.data.id}/accept`, { method: 'POST', token: aud, body: {} })).status === 403, 'audit can view but not accept');
+check((await api(`/invoices/${i1.data.id}/accept`, { method: 'POST', token: a.token, body: {} })).status === 403, 'a supplier cannot accept its own invoice');
+const noNote = await api(`/invoices/${i2.data.id}/reject`, { method: 'POST', token: fin, body: { note: '  ' } });
+check(noNote.status === 400 && /note/i.test(noNote.data?.message ?? ''), 'reject without a note is refused', noNote.data);
+const acc = await api(`/invoices/${i1.data.id}/accept`, { method: 'POST', token: fin, body: {} });
+check(acc.status === 201 && st(i1.data.id) === 'Accepted|', 'finance accepts (note optional)', [acc.status, st(i1.data.id)]);
+check((await api(`/invoices/${i1.data.id}/reject`, { method: 'POST', token: procurement, body: { note: 'x' } })).status === 409, 'a decided invoice cannot be decided again');
+const NOTE = 'Amount does not match the PO. Please correct it.';
+const rej = await api(`/invoices/${i2.data.id}/reject`, { method: 'POST', token: procurement, body: { note: NOTE } });
+check(rej.status === 201 && st(i2.data.id) === `Rejected|${NOTE}`, 'procurement rejects with a note', [rej.status, st(i2.data.id)]);
+const seen = (await api('/supplier/invoices', { token: a.token })).data.invoices.find(x => x.id === i2.data.id);
+check(seen?.status === 'Rejected' && seen?.reviewNote === NOTE && seen?.reviewedAt, 'the supplier sees Rejected and the note', seen);
+check((await api('/invoices', { token: fin })).data.invoices.find(x => x.id === i2.data.id)?.status === 'Rejected', 'staff list shows the status');
+check(sql(`SELECT count(*) FROM audit.audit_log WHERE entity='proc.supplier_invoices' AND entity_id='${i2.data.id}' AND action='reject' AND reason='${NOTE}'`) === '1', 'the rejection is audited with its note');
+
+console.log('== upload a rejected invoice again ==');
+check((await upload(a.token, { replace: i1.data.id, no: `INV-${run}-1` })).status === 409, 'an accepted invoice cannot be replaced');
+check((await upload(a.token, { replace: i3.data.id, no: `INV-${run}-3` })).status === 409, 'an invoice under review cannot be replaced');
+check((await upload(b.token, { replace: i2.data.id, no: `INV-${run}-2` })).status === 404, "another supplier cannot replace it");
+check((await upload(a.token, { replace: i2.data.id, no: `INV-${run}-3` })).status === 409, "it cannot take another invoice's number");
+check((await upload(a.token, { replace: i2.data.id, no: `INV-${run}-2`, poFile: null })).status === 400, 'both PDFs are needed again');
+const NEW_PDF = Buffer.from('%PDF-1.4\n% corrected invoice\n%%EOF\n');
+const fix = await upload(a.token, { replace: i2.data.id, no: `INV-${run}-2b`, amount: '750', file: NEW_PDF, name: 'invoice-fixed.pdf' });
+check(fix.status === 200 && fix.data.status === 'Submitted', 'the supplier uploads it again with fixes', fix.data);
+const after = (await api('/supplier/invoices', { token: a.token })).data.invoices.find(x => x.id === i2.data.id);
+check(after?.status === 'Submitted' && after?.reviewNote === null && after?.invoiceNumber === `INV-${run}-2b` && after?.amount === '750.00',
+  'back under review, new number and amount, old note cleared', after);
+check((await api(`/supplier/invoices/${i2.data.id}/pdf`, { token: a.token })).buf.equals(NEW_PDF), 'the new invoice PDF is served');
+check(sql(`SELECT count(*) FROM audit.audit_log WHERE entity='proc.supplier_invoices' AND entity_id='${i2.data.id}' AND action='update' AND before->>'status'='Rejected'`) === '1', 'the re-upload is audited');
+check((await upload(a.token, { replace: i2.data.id, no: `INV-${run}-2c` })).status === 409, 'once re-uploaded it cannot be replaced again until rejected');
+const acc2 = await api(`/invoices/${i2.data.id}/accept`, { method: 'POST', token: fin, body: { note: 'OK now' } });
+check(acc2.status === 201 && st(i2.data.id) === 'Accepted|OK now', 'the fixed invoice can then be accepted', st(i2.data.id));
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILURES'}  pass=${pass} fail=${fail}`);
 process.exit(fail ? 1 : 0);

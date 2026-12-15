@@ -32,6 +32,7 @@
 // the assertions below are RELATIVE wherever an absolute value would depend on
 // what a previous run left behind.
 
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
@@ -336,25 +337,23 @@ head('11 · the public onboarding intake is REAL');
 const cfg = await (await fetch(`${API}/onboarding/form`)).json();
 ok(cfg.title === 'Vendor Onboarding', 'the prototype title', cfg.title);
 ok(/no login required/.test(cfg.notice), 'the public-form notice', cfg.notice);
-ok(cfg.fields.filter((f) => f.required).map((f) => f.key).join(',') === 'legalName,ntn',
-  'exactly Company name and NTN are required', cfg.fields);
-ok(cfg.categoryOptions.length === 9, 'the 9 real categories', cfg.categoryOptions.length);
+ok(cfg.fields.filter((f) => f.required).map((f) => f.key).join(',') === 'legalName,ntn,contactEmail,contactPhone,categories,documents',
+  'Company name, NTN, email, phone, categories and documents are required', cfg.fields);
+ok(cfg.categoryOptions.length === 8 && cfg.otherCode === 'OTHER', 'the 8 real categories, Other as its own tick box', cfg.categoryOptions.length);
 
 const appEmail = `wave4-${RUN}@example.test`;
-const app = await (await fetch(`${API}/onboarding/applications`, {
-  method: 'POST', headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ legalName: `Wave4 Co ${RUN}`, ntn: ntn(7), contactEmail: appEmail, categories: 'IT_HARDWARE' }),
-})).json();
+const app = (await applyVendor(API, {
+  body: { legalName: `Wave4 Co ${RUN}`, ntn: ntn(7), contactEmail: appEmail, categories: 'IT_HARDWARE' },
+})).data;
 ok(/^ONB-\d{4}-\d{5}$/.test(app.reference), 'the reference is DB-generated and sequential', app.reference);
 ok(app.state === 'Submitted', 'it starts in Submitted', app.state);
 ok(!/random/i.test(JSON.stringify(app)), 'no random() in the response');
 
-const dup = await fetch(`${API}/onboarding/applications`, {
-  method: 'POST', headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ legalName: `Wave4 Co ${RUN} again`, ntn: ntn(7), contactEmail: appEmail }),
+const dup = await applyVendor(API, {
+  body: { legalName: `Wave4 Co ${RUN} again`, ntn: ntn(7), contactEmail: appEmail, categories: 'IT_HARDWARE' },
 });
 ok(dup.status === 409, 'a second LIVE application for the same NTN is 409', dup.status);
-const dupMsg = (await dup.json()).message;
+const dupMsg = dup.data.message;
 ok(!/ONB-/.test(dupMsg), 'and the refusal leaks no reference', dupMsg);
 ok(psql(`SELECT count(*) FROM core.vendor_applications WHERE ntn = '${ntn(7)}'`, { quiet: true }) === '1',
   'exactly one row exists');

@@ -177,7 +177,7 @@ export class AttachmentsService {
    * because a supplier session has no PR-scoped visibility.
    */
   async uploadToParent(
-    parentType: 'pr' | 'rfq' | 'invoice', parentId: string,
+    parentType: 'pr' | 'rfq' | 'invoice' | 'vendor_app', parentId: string,
     userId: string, role: string, costCenterIds: string[],
     req: any, filename: string, mimeType: string, declaredKind?: string,
     /** Optional content check on the received bytes; a returned string is a 400. */

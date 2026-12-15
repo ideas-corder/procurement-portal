@@ -1,6 +1,7 @@
 // Live auction, step 1 probe: settings, lower-bid rule, auto-extend (max N), closing.
 //   node scripts/e2e_tender_auction.mjs     (API on :33001)
 // Creates two suppliers and two tenders (test data, like the e2e scripts).
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -19,7 +20,7 @@ const proc = await login('procurement@pakboxes.pk');
 
 async function supplier(tag) {
   const email = `${tag.toLowerCase()}auc${run}@example.test`;
-  const sub = await api('/onboarding/applications', { method: 'POST', body: { legalName: `${tag} Auction ${run}`, ntn: `${run}-${tag.charCodeAt(0)}4`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
+  const sub = await applyVendor(API, { method: 'POST', body: { legalName: `${tag} Auction ${run}`, ntn: `${run}-${tag.charCodeAt(0)}4`, contactName: tag, contactEmail: email, categories: 'IT_HARDWARE' } });
   const app = (await api('/vendors/applications', { token: proc })).data.applications.find(a => a.reference === sub.data.reference);
   const ap = await api(`/vendors/applications/${app.id}/approve`, { method: 'POST', token: proc, body: {} });
   await api('/auth/set-password', { method: 'POST', body: { token: ap.data.passwordLink.url.split('/').pop(), password: `${tag}Pw${run}x` } });

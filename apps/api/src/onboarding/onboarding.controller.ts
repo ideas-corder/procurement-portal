@@ -1,28 +1,7 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Headers, Param, Post, Query, Req } from '@nestjs/common';
 import { IsEmail, IsOptional, IsString, MaxLength } from 'class-validator';
-import { OnboardingService } from './onboarding.service';
-
-class VendorApplicationDto {
-  /**
-   * Company name and NTN are @IsOptional() here ON PURPOSE.
-   *
-   * Marking them @IsString() makes the ValidationPipe answer a missing field
-   * with class-validator's wording — "legalName should be a string" — which is
-   * developer-speak and names a JSON key that appears nowhere on the form. The
-   * prototype labels these fields "Company name *" and "NTN / Tax ID *", and an
-   * applicant who skipped one deserves to be told THAT is missing. So presence
-   * is checked in the service, which owns the prototype's wording; the decorators
-   * here only constrain values that ARE present.
-   */
-  @IsOptional() @IsString() @MaxLength(200) legalName?: string;
-  @IsOptional() @IsString() @MaxLength(40) ntn?: string;
-  @IsOptional() @IsString() @MaxLength(160) contactName?: string;
-  // IsEmail, not IsString: the status lookup makes the email load-bearing, so
-  // an unparseable one at submit time is a problem worth refusing now rather
-  // than discovering when the applicant cannot check on their own application.
-  @IsOptional() @IsEmail() @MaxLength(200) contactEmail?: string;
-  @IsOptional() @IsString() @MaxLength(200) categories?: string;
-}
+import { OnboardingService, MAX_DOCUMENTS } from './onboarding.service';
+import { AttachmentsService } from '../attachments/attachments.service';
 
 class StatusQueryDto {
   /**
@@ -50,7 +29,7 @@ class StatusQueryDto {
  */
 @Controller('onboarding')
 export class OnboardingController {
-  constructor(private readonly svc: OnboardingService) {}
+  constructor(private readonly svc: OnboardingService, private readonly attachments: AttachmentsService) {}
 
   /** Form copy, field metadata and the real category vocabulary. */
   @Get('form')
@@ -58,10 +37,53 @@ export class OnboardingController {
     return this.svc.form();
   }
 
-  /** Anonymous submission. Returns the DATABASE's reference. */
+  /**
+   * Anonymous submission. Returns the DATABASE's reference.
+   *
+   * One raw request carries the form and its documents:
+   *   x-application  — the form fields, JSON, URI-encoded
+   *   x-file-names   — each file name URI-encoded, joined by ","
+   *   x-file-sizes   — each file's byte length, joined by ","
+   *   body           — the files back to back, in that order
+   */
   @Post('applications')
-  async submit(@Body() body: VendorApplicationDto) {
-    return this.svc.submit(body);
+  async submit(
+    @Req() req: any,
+    @Headers('x-application') appHeader?: string,
+    @Headers('x-file-names') namesHeader?: string,
+    @Headers('x-file-sizes') sizesHeader?: string,
+  ) {
+    const fail = (m: string): never => { req.resume?.(); throw new BadRequestException(m); };
+    let input: any = null;
+    try { input = JSON.parse(decodeURIComponent(appHeader ?? '')); } catch { /* below */ }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) fail('The application form is missing.');
+    for (const k of ['legalName', 'ntn', 'contactName', 'contactEmail', 'contactPhone', 'otherCategory']) {
+      const v = input[k];
+      if (v != null && (typeof v !== 'string' || v.length > 200)) fail(`${k} is not valid.`);
+    }
+    const c = input.categories;
+    if (c != null && !(typeof c === 'string' && c.length <= 500)
+        && !(Array.isArray(c) && c.length <= 50 && c.every((x: any) => typeof x === 'string' && x.length <= 100))) {
+      fail('categories is not valid.');
+    }
+
+    const names = String(namesHeader ?? '').split(',').filter((x) => x !== '');
+    const sizes = String(sizesHeader ?? '').split(',').filter((x) => x !== '').map(Number);
+    if (names.length === 0) fail('Upload at least one document.');
+    if (names.length > MAX_DOCUMENTS) fail(`You can upload at most ${MAX_DOCUMENTS} documents.`);
+    if (sizes.length !== names.length || sizes.some((n) => !Number.isInteger(n) || n < 1)) fail('The document list is not valid.');
+
+    const body = await this.attachments.readMultiBody(req, names.length);
+    if (body.length !== sizes.reduce((a, b) => a + b, 0)) throw new BadRequestException('The documents did not arrive complete.');
+    let at = 0;
+    const docs = names.map((n, i) => {
+      let name = n;
+      try { name = decodeURIComponent(n); } catch { /* keep raw */ }
+      const data = body.subarray(at, at + sizes[i]);
+      at += sizes[i];
+      return { name, type: '', data };
+    });
+    return this.svc.submit(input, docs);
   }
 
   /** The applicant's own status lookup. `?email=` is required — see the service. */

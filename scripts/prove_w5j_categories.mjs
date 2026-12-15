@@ -28,6 +28,7 @@
 // the PR total — is proven end to end in scripts/prove_052_free_text.mjs.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { applyVendor } from './lib/onboard.mjs';
 import './lib/not-on-server.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -251,16 +252,14 @@ section('F. pre-existing validations were not weakened');
   //     leftover from an earlier run would answer 409 instead of 201 — which
   //     looks like "validation is rejecting everything" and is not.
   const stamp = Date.now().toString().slice(-8);
-  const applyAs = (categories, ntn) => fetch(`${API}/onboarding/applications`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      legalName: `W5J Category Probe ${ntn}`, ntn, strn: `W5J-${ntn}`,
+  const applyAs = (categories, ntn) => applyVendor(API, {
+    body: {
+      legalName: `W5J Category Probe ${ntn}`, ntn,
       contactName: 'W5J Probe',
       contactEmail: `w5j.${ntn}@example.com`,
       categories,
-    }),
-  });
+    },
+  }).then((r) => ({ status: r.status, json: async () => r.data }));
 
   const unknownVendor = await applyAs('NOT_A_REAL_CATEGORY', `W5JU${stamp}`);
   check('onboarding still refuses an unknown category',
