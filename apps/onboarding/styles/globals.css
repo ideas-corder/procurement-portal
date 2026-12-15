@@ -157,7 +157,7 @@ svg.icon.sm{width:14px;height:14px}
   border:1px solid var(--input-border);border-radius:var(--input-radius);padding:9px 12px;font-size:13px;background:#FFFBEB}
 .msel-btn span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .msel-caret{color:var(--text-mute)}
-.msel-pop{position:absolute;z-index:20;left:0;right:0;top:calc(100% + 4px);background:#fff;border:1px solid var(--line);
+.msel-pop{margin-top:4px;background:#fff;border:1px solid var(--line);
   border-radius:var(--input-radius);box-shadow:var(--shadow-lg);padding:8px}
 .msel-search{margin-bottom:6px}
 .msel-list{max-height:220px;overflow-y:auto;border-top:1px solid var(--line-soft)}
